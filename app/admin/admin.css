@@ -693,9 +693,13 @@
  .admin-theme .settings-save-bar {bottom:0}
 }
 @media(max-width:767px) {
- .admin-theme .admin-topbar .topbar-actions {gap:5px}
- .admin-theme .admin-topbar .button {padding-inline:10px}
- .admin-theme .admin-topbar .admin-brand>span {font-size:13px}
+ .admin-theme .admin-topbar {gap:8px;padding-inline:12px}
+ .admin-theme .admin-topbar .topbar-actions {flex:none;gap:5px}
+ .admin-theme .admin-topbar .button {min-inline-size:44px;min-block-size:44px;padding-inline:10px;white-space:nowrap}
+ .admin-theme .admin-topbar .admin-brand {flex:0 1 auto;min-inline-size:0;gap:6px}
+ .admin-theme .admin-topbar .admin-brand img {flex:none}
+ .admin-theme .admin-topbar .admin-brand>span {min-inline-size:0;font-size:13px}
+ .admin-theme .admin-topbar .admin-brand :is(span,small) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .admin-theme .admin-topbar .admin-brand small {font-size:11px}
  .admin-theme .admin-topbar .launcher-trigger>span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .admin-theme .topbar-location {display:none}

@@ -1694,7 +1694,10 @@ test('Ali @advisor-c6: recupera una lectura fallida, explica el requisito y no c
     await screenshot(page, info, 'advisor-c6-fuente-retirada');
     await task.getByRole('button', {name:'Ahora no',exact:true}).click();
     const operations = [];
-    page.on('request', req => { if (req.url().includes('/shipping/heka') && req.method() !== 'GET') operations.push(req.url()); });
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname;
+      if (req.method() !== 'GET' && (path.startsWith('/api/admin/shipping/heka') || path === '/api/admin/shipping/quotes')) operations.push(path);
+    });
     await page.getByRole('button', { name:'¿Qué quieres hacer?', exact:true }).click();
     const directory = page.getByRole('dialog', { name:'¿Qué quieres hacer?' });
     await directory.getByRole('searchbox').fill('cotizar flete');
@@ -1702,11 +1705,13 @@ test('Ali @advisor-c6: recupera una lectura fallida, explica el requisito y no c
     const quote = directory.locator('[data-capability-id="heka.quote-shipment"]');
     await expect(quote).toContainText('conexión válidos');
     await quote.getByRole('button', { name:/^Abrir en el panel:/ }).click();
-    await expect(directory.getByRole('alert')).toContainText('El control no se abrió', { timeout:8000 });
-    await expect(directory.getByRole('searchbox')).toHaveValue('cotizar flete');
+    const preparation = page.getByRole('region', { name:'Preparar envío', exact:true });
+    await expect(directory).toHaveCount(0);
+    await expect(preparation.getByRole('heading', { name:'Preparar envío', exact:true })).toBeFocused();
+    await expect(preparation).toContainText('No hay plataformas cotizadoras conectadas.');
+    await expect(preparation.getByRole('button', { name:'Configurar proveedor', exact:true })).toBeVisible();
     expect(operations).toEqual([]);
     await screenshot(page, info, 'advisor-c6-requisito');
-    await directory.getByRole('button', { name:'Cerrar directorio' }).click();
     await page.goto('/admin?section=business&tab=assistant');
     await page.locator('input[name=enabled]').uncheck();
     const disabled = page.waitForResponse(response => response.url().endsWith('/api/admin/assistant/settings') && response.request().method()==='PUT');
@@ -4017,9 +4022,10 @@ test('Ali @advisor-c6: prepara y confirma guías locales en el pedido exacto',as
   test.setTimeout(180000);
   const origin=new URL(appURL).origin, forbidden=[];
   await context.route(/^https?:\/\//,route=>{
-    const url=new URL(route.request().url());
-    if(url.origin===origin&&!url.pathname.startsWith('/api/admin/shipping/'))return route.continue();
-    forbidden.push(`${route.request().method()} ${url.origin}${url.pathname}`);
+    const req=route.request(),url=new URL(req.url());
+    const localSummary=req.method()==='GET'&&(url.pathname==='/api/admin/shipping/push'||url.pathname==='/api/admin/shipping/novelties'&&url.searchParams.get('summary')==='1');
+    if(url.origin===origin&&(!url.pathname.startsWith('/api/admin/shipping/')||localSummary))return route.continue();
+    forbidden.push(`${req.method()} ${url.origin}${url.pathname}`);
     return route.abort();
   });
   await loginWithAdvisorFixture(page,request);
@@ -11534,9 +11540,7 @@ test('Ali @advisor-c6: conserva los cambios de vitrina hasta su guardado explíc
     await expect(pendingPublication).toBeInViewport({ratio:1});
     const preview=page.getByRole('link',{name:'Ver mi página (abre en otra pestaña)',exact:true});
     await arrive('storefront.preview','vista de revisión',preview);
-    const opened=page.waitForEvent('popup');
-    await preview.click();
-    const popup=await opened;
+    const [popup]=await Promise.all([page.waitForEvent('popup'),preview.click({timeout:5000})]);
     try{
       await expect(popup).toHaveURL(url=>url.pathname==='/'&&url.searchParams.get('preview')==='1');
       await expect(popup).toHaveTitle(before.brandName);
@@ -12030,7 +12034,7 @@ test('Ali @advisor-c6: conserva la decisión de entorno y retira solo la llave d
   const environment=panel.getByRole('combobox',{name:'Entorno',exact:true});
   const key=panel.getByLabel('Llave API de Heka',{exact:true});
   const update=panel.getByRole('button',{name:'Guardar conexión Heka',exact:true});
-  const open=page.getByRole('heading',{name:'Despachos con Heka · API oficial',exact:true});
+  const open=page.getByRole('heading',{name:'Centro de envíos',exact:true});
   const writes=[],forbidden=[];
   page.on('request',req=>{
     const url=new URL(req.url());
@@ -12079,9 +12083,9 @@ test('Ali @advisor-c6: conserva la decisión de entorno y retira solo la llave d
       const state=await configured.json();
       expect(state).toEqual({configured:true,environment:'test',version:start.version+1});
       await expect(key).toHaveValue('');
-      if(via==='panel')await panel.getByRole('button',{name:'Abrir operaciones Heka',exact:true}).click();
+      if(via==='panel')await panel.getByRole('button',{name:'Abrir Centro de envíos',exact:true}).click();
       else await arrive('open-operations','abrir operaciones heka',open);
-      await expect(page).toHaveURL(url=>`${url.pathname}${url.search}`===ops);
+      await expect(page).toHaveURL(url=>`${url.pathname}${url.search}`===(via==='panel'?`${ops}&panel=journal`:ops));
       await expect(page.getByText('Entorno Heka: Pruebas.',{exact:true})).toBeVisible();
       await page.goto(location);
       await arrive('disconnect','quitar llave heka',panel.getByRole('button',{name:'Retirar llave del panel',exact:true}));
