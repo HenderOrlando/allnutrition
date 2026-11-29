@@ -123,7 +123,7 @@ else test('Ali @advisor-c6: entrega OAuth de Google y retirada de la conexión l
       await consent(connect,true);
       const [response,external]=await Promise.all([started,redirected]);
       await page.waitForURL(url=>url.origin==='https://accounts.google.com');
-      expect(response.ok(),await response.text()).toBe(true);
+      expect(response.status()).toBe(200);
       const redirect=new URL(external.url());
       expect(redirect.pathname).toBe('/o/oauth2/v2/auth');
       expect(redirect.searchParams.get('redirect_uri')).toBe(`${origin}${oauthPath}/callback`);
