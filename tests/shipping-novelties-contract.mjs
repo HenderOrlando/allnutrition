@@ -334,13 +334,13 @@ export async function runShippingNoveltiesContracts(t,factory) {
     await f.heartbeat();
     const first = novelty(1), historic = novelty(2,'resolved');
     const others = Array.from({length:22},(_,index) => novelty(index+20));
-    assert.equal((await f.turn(transport('open',page([first],1,2)))).events,0);
+    assert.equal((await f.turn(transport('open',page([first],'1',2)))).events,0);
     assert.equal((await f.inbox()).sync.status,'initializing');
-    assert.equal((await f.turn(transport('resolved',page([historic])))).events,0);
+    assert.equal((await f.turn(transport('resolved',page([historic],'1')))).events,0);
     f.advance(9999);
     assert.equal((await f.turn()).processed,0);
     f.advance(1);
-    assert.equal((await f.turn(transport('open',page([first,...others],2),{number:2}))).events,0);
+    assert.equal((await f.turn(transport('open',page([first,...others],'2'),{number:2}))).events,0);
     assert.equal((await f.turn(transport('resolved',page([historic])))).events,0);
     const baseline = await f.inbox({summary:true});
     assert.equal(baseline.sync.status,'current');
@@ -448,7 +448,7 @@ export async function runShippingNoveltiesContracts(t,factory) {
     assert.equal(Number((await store.db.get(`SELECT count FROM ${store.t('attempts')} WHERE key='heka-api:read'`)).count),49);
     await store.db.run(`DELETE FROM ${store.t('attempts')} WHERE key='heka-api:read'`);
     f.advance(60000);
-    const malformed = await f.turn(transport('resolved',{rows:[novelty(9,'resolved')],pager:{page:2,total:1,nextPage:null}}));
+    const malformed = await f.turn(transport('resolved',page([novelty(9,'resolved')],'2')));
     assert.equal(malformed.errorCode,'HEKA_RESPONSE');
     const inbox = await f.inbox();
     assert.equal(inbox.sync.status,'unavailable');
@@ -458,7 +458,10 @@ export async function runShippingNoveltiesContracts(t,factory) {
     assert.equal(inbox.rows[0].state,'pending');
     assert.doesNotMatch(JSON.stringify(inbox),/dato externo privado/);
     f.advance(60000);
-    await f.turn(transport('open',page([])));
+    assert.equal((await f.turn(transport('open',page([novelty(9)],'1e0')))).errorCode,'HEKA_RESPONSE');
+    assert.equal((await f.inbox()).sync.lastSuccessAt,lastSuccess);
+    f.advance(60000);
+    await f.turn(transport('resolved',page([],'1')));
     assert.equal((await f.inbox()).sync.status,'scheduler_unavailable');
   });
 
