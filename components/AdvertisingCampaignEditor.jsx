@@ -12,9 +12,13 @@ import AdvertisingSelectionDialog from './AdvertisingSelectionDialog';
 import useDialog from './useDialog';
 import { AUDIENCE_SOURCE, AudienceAssistant, MarketPicker, countryLabel } from './AdvertisingMarkets';
 import styles from './AdvertisingWorkspace.module.css';
+import AdvertisingOptions, { ApprovedAdQuestions } from './AdvertisingOptions';
+import AdvertisingManualOptions from './AdvertisingManualOptions';
+import { SOCIAL_DURATION_DAYS, socialDurationEnd } from '../lib/social/experiment-schedule.mjs';
 
 const ROOT = '/api/admin/social';
 const STEPS = ['Definir publicación', 'Revisar y publicar'];
+const PAID_STEPS = [[0,'Qué quieres lograr'],[3,'Qué quieres probar'],[4,'Elegir anuncios'],[1,'Simular y revisar'],[5,'Autorizar publicación']];
 const INSTRUCTIONS = ['Completa la idea, los destinos y la pieza en el orden que prefieras. Puedes guardar aunque falten datos.', 'Resuelve lo pendiente y verifica qué se publicaría. Aprobar no publica ni activa gasto.'];
 const DEFINITION_CONTROLS = new Set(['ad-campaign-mode', 'ad-campaign-message', 'ad-campaign-networks', 'ad-campaign-markets', 'ad-campaign-placements', 'ad-campaign-schedule', 'ad-campaign-connection', 'ad-campaign-ai-disclosure', 'ad-offer-search', 'ad-offer-choice', 'ad-offer-gift', 'ad-offer-reread', 'ad-offer-accept', 'ad-offer-learning', 'ad-offer-reuse-learning']);
 const PAID_DEFINITION_CONTROLS = new Set(['ad-campaign-paid-budget', 'ad-campaign-audience-mode', 'ad-campaign-manual-audience', 'ad-campaign-audience-sharing']);
@@ -75,6 +79,7 @@ function initial(mode, objective, campaign = {}) {
     whatsappNumber: campaign.whatsappNumber || '', whatsappGreeting: campaign.whatsappGreeting || '',
     marketCountries: campaign.marketCountries ?? [],
     audience: { countries: [], regions: [], cities: [], ageMin: 18, ageMax: 65, genders: [], interests: [], ...campaign.audience },
+    durationDays: campaign.durationDays ?? ((campaign.mode || mode) === 'paid' && !campaign.endAt ? 3 : null),
     placements: campaign.placements || [], budgetMinor: campaign.budgetMinor ?? 0, targetCostMinor: campaign.targetCostMinor ?? null,
     publishAt: campaign.publishAt || null, startAt: campaign.startAt || null, endAt: campaign.endAt || null,
     offerRef: campaign.offerRef ?? null,
@@ -161,11 +166,12 @@ function Forecast({ forecast, includeManual = true }) {
 export default function AdvertisingCampaignEditor(props) {
   return <CampaignEditor key={props.campaignId || 'new'} {...props}/>;
 }
-function CampaignEditor({ api, campaignId = null, connections = [], requirements = [], assets = [], initialMode = 'organic', initialObjective = 'engagement', studioThread = null, studioId = null, onStudioThread, onSaved, onNavigate, onInteractionStateChange, onComposerState, onMutation, revision = 0, advisorFocus = null, onAdvisorFocusHandled, campaignCatalogRequest }) {
+function CampaignEditor({ api, campaignId = null, connections = [], requirements = [], assets = [], initialAsset = null, initialMode = 'organic', initialObjective = 'engagement', studioThread = null, studioId = null, onStudioThread, onSaved, onNavigate, onInteractionStateChange, onComposerState, onMutation, revision = 0, advisorFocus = null, onAdvisorFocusHandled, campaignCatalogRequest }) {
   const existing = campaignId && campaignId !== 'new' ? campaignId : null;
-  const studioAsset = studioThread?.selectedAsset ?? null;
+  const studioAsset = studioThread?.selectedAsset ?? initialAsset;
   const [campaign, setCampaign] = useState(null), [form, setForm] = useState(() => initial(initialMode, initialObjective, studioAsset ? { assetId: studioAsset.id, aiDisclosure: studioAsset.aiDisclosure === true ? true : null } : {}));
   const [step, setStep] = useState(0), [loading, setLoading] = useState(Boolean(existing)), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [forecastReviewed, setForecastReviewed] = useState(false);
   const [invalid, setInvalid] = useState({}), [retry, setRetry] = useState(0), [forecastChoice, setForecastChoice] = useState(null);
   const [rights, setRights] = useState(false), [warningsAccepted, setWarningsAccepted] = useState([]), [investment, setInvestment] = useState(false), [recommendationAccepted, setRecommendationAccepted] = useState(false);
   const [privateConsent, setPrivateConsent] = useState(false), [search, setSearch] = useState(''), [searchKind, setSearchKind] = useState('location'), [targetingResult, setTargetingResult] = useState(null), [country, setCountry] = useState('');
@@ -174,11 +180,13 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
   const [manualEnabled, setManualEnabled] = useState(false), [manual, setManual] = useState({ metric: '', lower: '', upper: '', basis: '' });
   const [action, setAction] = useState(null), [actionForm, setActionForm] = useState({}), [operationId, setOperationId] = useState(null), [operation, setOperation] = useState(null);
   const [offers, setOffers] = useState(null), [offerPicker, setOfferPicker] = useState(null), [refreshedOffer, setRefreshedOffer] = useState(null);
+  const [manualSelectionDirty, setManualSelectionDirty] = useState(false);
   const [selectedAsset, setSelectedAsset] = useState(studioAsset);
   const [threadSelection, setThreadSelection] = useState(studioThread);
   const [openedStudio, setOpenedStudio] = useState(studioThread?.id ?? studioId);
   const [composer, setComposer] = useState(false), [imageInstructions, setImageInstructions] = useState('');
   const [learning, setLearning] = useState(null);
+  const [draftReading, setDraftReading] = useState(null);
   const [deviceTimeZone, setDeviceTimeZone] = useState('');
   useEffect(() => { setDeviceTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone); }, []);
   const baseline = useRef(JSON.stringify(form)), current = useRef(null), requests = useRef(new Set()), rids = useRef(new Map()), sequence = useRef(0), locked = useRef(false);
@@ -188,7 +196,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
   callbacks.current = { onSaved, onNavigate, onInteractionStateChange, onMutation };
   const formDirty = JSON.stringify(form) !== baseline.current || Object.values(invalid).some(Boolean);
   const confirmDirty = rights || investment || recommendationAccepted || warningsAccepted.length > 0 || privateConsent || manualEnabled;
-  const dirty = formDirty || confirmDirty || Boolean(action) || Boolean(imageInstructions);
+  const dirty = formDirty || confirmDirty || manualSelectionDirty || Boolean(action) || Boolean(imageInstructions);
   const frozen = Boolean(campaign && (campaign.state !== 'draft' || campaign.revisions?.length));
   const sameDraft = campaign?.applicationMode === 'same' ? campaign.changeDraft : null;
   const uncertain = campaign?.operations?.some(item => ['sent', 'uncertain'].includes(item.state));
@@ -231,6 +239,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
   const inventoriedAsset = assets.find(item => item.id === form.assetId);
   const asset = selectedAsset?.id === form.assetId && (!inventoriedAsset || selectedAsset.version > inventoriedAsset.version) ? selectedAsset : inventoriedAsset || (campaign?.asset?.id === form.assetId ? campaign.asset : null);
   const approved = campaign?.revisions?.at(-1), forecast = frozen ? approved?.forecast : forecastChoice || campaign?.forecasts?.find(item => item.id === campaign.forecastId);
+  useEffect(() => { setForecastReviewed(false); }, [forecast?.id, formDirty]);
   const approvedAsset = approved?.spec?.assetHash && campaign?.asset?.id === approved.spec.assetId && campaign.asset.sha256 === approved.spec.assetHash ? campaign.asset : null;
   const validation = campaign?.validation, warningList = validation?.warnings || [];
   const hasCurrentForecast = Boolean(forecast?.id && !formDirty);
@@ -327,6 +336,19 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     });
     return () => controller.abort();
   }, [api, learningQuery, step]);
+  const readingId = !frozen && !sameDraft ? campaign?.id : null;
+  const readingVersion = campaign?.version;
+  useEffect(() => {
+    if (!readingId) return;
+    const controller = new AbortController();
+    api(`${ROOT}/campaigns/${readingId}/reading`, { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) setDraftReading({ id: readingId, version: readingVersion, value });
+    }, cause => {
+      if (!controller.signal.aborted) setDraftReading({ id: readingId, version: readingVersion, error: cause.message });
+    });
+    return () => controller.abort();
+  }, [api, readingId, readingVersion]);
+  const currentReading = draftReading?.id === readingId && draftReading?.version === readingVersion ? draftReading : null;
 
   async function request(path, options = {}) {
     const controller = new AbortController(); requests.current.add(controller);
@@ -378,7 +400,11 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
   }, [api, campaign?.id, pending, operationId]);
 
   function set(key, value) {
-    setForm(previous => ({ ...previous, [key]: value, ...(key === 'objective' && previous.name === proposedName(previous.mode, previous.objective, offers?.primary) ? { name: proposedName(previous.mode, value, offers?.primary) } : {}) })); setForecastChoice(null); resetAcceptance();
+    setForm(previous => {
+      const next = { ...previous, [key]: value, ...(key === 'objective' && previous.name === proposedName(previous.mode, previous.objective, offers?.primary) ? { name: proposedName(previous.mode, value, offers?.primary) } : {}) };
+      if (next.durationDays && ['startAt','durationDays'].includes(key)) next.endAt = socialDurationEnd(next.startAt,next.durationDays);
+      return next;
+    }); setForecastChoice(null); resetAcceptance();
   }
   function setAudience(key, value) {
     setForm(previous => ({ ...previous, audience: { ...previous.audience, [key]: value } })); setForecastChoice(null); resetAcceptance();
@@ -395,7 +421,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     setNotice(currencyChanged ? 'Cambió la moneda: vuelve a ingresar y aceptar el presupuesto. Se retiraron referencias de la cuenta anterior.' : 'Las referencias y la preparación deben validarse para esta cuenta; no se trasladan objetos remotos.');
   }
   function changeMode(value) {
-    setForm(previous => ({ ...previous, mode: value, ...(previous.name === proposedName(previous.mode, previous.objective, offers?.primary) ? { name: proposedName(value, previous.objective, offers?.primary) } : {}), budgetMinor: 0, targetCostMinor: null, startAt: null, endAt: null, publishAt: null, placements: [] })); setForecastChoice(null); resetAcceptance();
+    setForm(previous => ({ ...previous, mode: value, ...(previous.name === proposedName(previous.mode, previous.objective, offers?.primary) ? { name: proposedName(value, previous.objective, offers?.primary) } : {}), budgetMinor: 0, targetCostMinor: null, startAt: null, endAt: null, durationDays: value === 'paid' ? 3 : null, publishAt: null, placements: [] })); setStep(0); setForecastChoice(null); resetAcceptance();
   }
   function changePlatforms(value) {
     setForm(previous => ({ ...previous, platforms: value, placements: previous.placements.filter(key => value.some(network => key.startsWith(`${network}_`))) })); setForecastChoice(null); resetAcceptance();
@@ -510,7 +536,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     const result = await request(`${ROOT}/campaigns${target ? `/${encodeURIComponent(target)}` : ''}`, { method: target ? 'PATCH' : 'POST', body: JSON.stringify(body) });
     return hydrateCommittedDraft(result);
   }
-  async function save(event) {
+  async function save(event, { exit = false } = {}) {
     event?.preventDefault();
     if (assistant.assistantBusy || busy || loading) return false;
     setError('');
@@ -519,7 +545,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
       // Provenance is a native declaration, never part of an Ali submission.
       if (sameDraft || threadSelection || disclosure !== (campaign?.aiDisclosure ?? null)) {
         const saved = await task(() => persist());
-        if (saved && !sameDraft) await callbacks.current.onSaved?.(saved);
+        if (saved && !sameDraft) await callbacks.current.onSaved?.(saved, { exit });
         return Boolean(saved);
       }
       let savedUnassisted = false;
@@ -532,7 +558,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
         },
         onCommitted: async result => {
           const saved = savedUnassisted ? result : await hydrateCommittedDraft(result);
-          await callbacks.current.onSaved?.(saved);
+          await callbacks.current.onSaved?.(saved, { exit });
         },
       });
       if (result.postCommitError) setError(`Borrador guardado; no se actualizó la vista. ${result.postCommitError.message || ''}`);
@@ -622,6 +648,15 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
       setManualEnabled(false); setForecastChoice(result); resetAcceptance(); await loadDetail(saved.id); completeRid(`forecast:${saved.id}`, payload); setNotice('Estimación guardada para esta configuración. Revisa sus ausencias y confirma por separado.'); await notifyMutation(); callbacks.current.onSaved?.(saved);
     });
   }
+  async function selectOptions(optionSelection) {
+    return saveSelection({ optionSelection });
+  }
+  async function saveSelection(selection) {
+    if (formDirty) throw new Error('Guarda primero los cambios de la campaña.');
+    const payload = { version:campaign.version, ...selection };
+    const saved = await request(`${ROOT}/campaigns/${campaign.id}`, { method:'PATCH', body:JSON.stringify({ ...payload, requestId:rid(`selection:${campaign.id}`,payload) }) });
+    await hydrateCommittedDraft(saved);
+  }
   async function campaignAction(name, fields = {}) {
     await task(async () => {
       if (needsWriteAccess(name) && !canWriteConnection) throw new Error('La conexión activa no acredita permisos de escritura. Un token manual es de solo lectura.');
@@ -640,7 +675,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
   }
   function approve() {
     if (!forecast?.id || !forecast.specHash || forecast.specHash !== validation?.specHash || !validation?.valid || formDirty || !rights || form.mode === 'paid' && !investment || warningList.some(item => !warningsAccepted.includes(item.key)) || instruction?.needsConfirmation && !recommendationAccepted) { setError('Guarda y estima la configuración actual; acepta derechos, advertencias y las confirmaciones requeridas.'); return; }
-    void campaignAction(form.mode === 'paid' ? 'prepare-paid' : 'approve-organic', { rightsAccepted: true, acceptedWarnings: warningList.map(item => item.key), specHash: forecast.specHash, forecastId: forecast.id, ...(form.mode === 'paid' ? { investmentAccepted: true } : {}), ...(instruction?.needsConfirmation ? { recommendationAccepted: true } : {}) });
+    void campaignAction(form.mode === 'paid' ? 'prepare-paid' : 'approve-organic', { rightsAccepted: true, acceptedWarnings: warningList.map(item => item.key), specHash: forecast.specHash, forecastId: forecast.id, ...(form.mode === 'paid' ? { investmentAccepted: true, forecastReviewed } : {}), ...(instruction?.needsConfirmation ? { recommendationAccepted: true } : {}), ...(validation?.experiment ? { rightsAcceptedOptionIds:validation.experiment.ads.map(ad=>ad.optionId) } : {}) });
   }
   function openAction(name, operationValue = null) {
     if (name === 'publish-organic' && !canPublish) return;
@@ -735,9 +770,9 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     setStep(0);
   }, [requestedAudienceAction, requestedAudienceVersion, loading, frozen]);
   useEffect(() => {
-    if (!formLocked && REVIEW_CATALOG_CONTROLS.has(readyCatalogFocus)) setStep(1);
+    if (!formLocked && REVIEW_CATALOG_CONTROLS.has(readyCatalogFocus)) setStep(form.mode === 'paid' && readyCatalogFocus === 'ad-campaign-prepare-paid' ? 5 : 1);
     if (!formLocked && (DEFINITION_CONTROLS.has(readyCatalogFocus) || readyCatalogFocus === 'ad-campaign-choose-connection' || paidFocus)) setStep(0);
-  }, [formLocked, paidFocus, readyCatalogFocus]);
+  }, [formLocked, paidFocus, readyCatalogFocus, form.mode]);
   const cancelLocalOnly = campaign?.mode === 'organic' && campaign.state === 'draft'
     && !campaign.deliveries?.length && !campaign.operations?.length && !campaign.revisions?.length && !campaign.preflight;
   useEffect(() => {
@@ -745,6 +780,9 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     focusSaveAfterSelection.current = false;
     saveDraftRef.current.focus();
   }, [composer, formLocked]);
+  function chooseStep(value, target = 'step') {
+    if (!manualSelectionDirty) stepChange(value, target);
+  }
   const stepChange = (value, target = 'step') => { if (value !== step) focusTarget.current = target; setStep(value); setError(''); };
   function findRequirement(key) {
     return document.getElementById(`${id}-${key}`) || document.getElementById(`${id}-definition`)?.querySelector(`[name="${key}"]`);
@@ -812,6 +850,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     assets={assets} active={step === 0 || Boolean(sameDraft)} instructions={imageInstructions} onInstructionsChange={setImageInstructions}
     contextDirty={Boolean(campaign && formDirty)} onRefreshContext={() => save()} onUseAsset={useImage}
     allowGeneration={!sameDraft} allowPublishAsset={item => contextualMatch(item) && (!sameDraft || item.kind === 'image' && !item.aiDisclosure)}
+    organicOptions={!sameDraft && form.mode === 'organic'}
     onInteractionStateChange={onComposerState} onMutation={onMutation}/>;
   const sameOpen = sameDraft && !frozen && !sameDraft.operationId;
   const sameEditFocus = sameDraft?.variable === 'caption' ? catalogControl('ad-same-text') : sameDraft?.variable === 'asset' ? catalogControl('ad-same-image') : undefined;
@@ -850,8 +889,33 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
     {loading && <p role="status">{campaign ? 'Actualizando datos guardados…' : 'Cargando publicación…'}</p>}
     {hold && <p className={styles.warning}>Bloqueo de restauración: reconectar no autoriza reenvíos. Comprueba el estado en Meta sin reenviar y acepta explícitamente la recuperación. Restaurar la base de datos no detiene anuncios activos.</p>}
     {instruction && <aside className={styles.notice}><h3>Prueba propuesta para la próxima publicación</h3><p>{instruction.text}</p>{instruction.before != null && <p>Actual: {textValue(instruction.before)}</p>}{instruction.postingWindow && <p>Franja sugerida: {textValue(instruction.postingWindow)}. Elige tú una fecha; no se programa automáticamente.</p>}<p>Confirma un cambio real del tipo propuesto. La variante no transfiere comentarios, enlace ni métricas del original.</p></aside>}
-    {!frozen && <nav aria-label="Pasos de preparación" className={styles.steps}>{STEPS.map((label, index) => <button ref={index === 1 ? reviewStepButton : undefined} type="button" key={label} className={`${styles.stepButton} ${step === index ? styles.stepActive : ''}`} aria-current={step === index ? 'step' : undefined} disabled={formLocked} onClick={() => stepChange(index)}>{index + 1}. {label}</button>)}</nav>}
-    {!frozen && <div className={styles.stepIntro}><h3 id={`${id}-step`} ref={heading} tabIndex={-1} data-advisor-control={step === 1 ? catalogControl('ad-campaign-review') : undefined}>Paso {step + 1} de 2 · {STEPS[step]}</h3><p>{INSTRUCTIONS[step]}</p></div>}
+    {!frozen && <nav aria-label="Pasos de preparación" className={styles.steps}>{(isPaid ? PAID_STEPS : STEPS.map((label,index)=>[index,label])).map(([value,label],index) => <button ref={value === 1 ? reviewStepButton : undefined} type="button" key={label} className={`${styles.stepButton} ${step === value ? styles.stepActive : ''}`} aria-current={step === value ? 'step' : undefined} disabled={formLocked || manualSelectionDirty} onClick={() => chooseStep(value)}>{index + 1}. {label}</button>)}</nav>}
+    {!frozen && isPaid && step !== 0 && <aside className={styles.card} aria-label="Resumen del borrador">
+      <p><strong>{OBJECTIVES[form.objective]}</strong> · {offers?.primary ? offerLabel(offers.primary) : 'Marca'} · {connection?.name || 'Sin cuenta'} <button type="button" disabled={manualSelectionDirty} className="text-button" onClick={()=>chooseStep(0,'connection')}>Cambiar cuenta</button></p>
+      <p>{form.marketCountries.length ? form.marketCountries.map(countryLabel).join(', ') : 'Mercado por confirmar'} · {asset?.name || 'Sin archivo'} <button type="button" disabled={manualSelectionDirty} className="text-button" onClick={()=>chooseStep(0,'markets')}>Cambiar mercado</button></p>
+      <p>{form.budgetMinor > 0 ? money(form.budgetMinor,connection?.currency) : 'Sin presupuesto'} · {form.durationDays ? `${form.durationDays} días` : 'Plazo por definir'} · {validation?.experiment?.ads.length ?? 0} anuncios elegidos <button type="button" disabled={manualSelectionDirty} className="text-button" onClick={()=>chooseStep(0,'budgetMinor')}>Cambiar presupuesto</button></p>
+    </aside>}
+    {!frozen && campaign?.id && <details className={styles.guide}>
+      <summary>Lectura del borrador guardado</summary>
+      {!currentReading && <p role="status">Leyendo lo guardado…</p>}
+      {currentReading?.error && <p role="alert">{currentReading.error}</p>}
+      {currentReading?.value && <div className={styles.stack}>
+        {formDirty && <p className={styles.help}>Esta lectura no incluye tus cambios sin guardar.</p>}
+        {currentReading.value.offerIssue && <p role="status">{currentReading.value.offerIssue}</p>}
+        {[['Objetivo', currentReading.value.goal], ['Oferta', currentReading.value.offer], ['Comparación sugerida', currentReading.value.comparison],
+          ['Público', currentReading.value.audience], ['Cuenta', currentReading.value.account],
+          ['Condiciones públicas', currentReading.value.publicConditions], ['Vínculos comerciales', currentReading.value.linked]].filter(([, item]) => item).map(([title, item]) => <section key={title}>
+          <h4>{title}</h4>
+          {title === 'Objetivo' && <p>{OBJECTIVES[item.value]}</p>}
+          {title === 'Público' && item.value && <p>{item.value.ageMin}–{item.value.ageMax} años{item.value.countries.length ? ` · ${item.value.countries.map(countryLabel).join(', ')}` : ''}</p>}
+          {title === 'Oferta' && <p>{item.value.primary.title}{item.value.gift && ` · ${item.value.gift.title}: ${item.value.gift.condition}`}</p>}
+          {title === 'Condiciones públicas' && <>{item.value.hours && <p>{item.value.hours}</p>}{item.value.shipping.map((entry, index) => <p key={index}>{entry.area}: {entry.timing}</p>)}</>}
+          {title === 'Vínculos comerciales' && <p>{item.value.orders} pedidos · {item.value.expenses} gastos</p>}
+          <p>Por qué: {item.why}</p><small>{item.source} · {date(item.at)}</small>
+        </section>)}
+      </div>}
+    </details>}
+    {!frozen && <div className={styles.stepIntro}><h3 id={`${id}-step`} ref={heading} tabIndex={-1} data-advisor-control={step === 1 ? catalogControl('ad-campaign-review') : undefined}>{isPaid ? PAID_STEPS.find(([value])=>value===step)?.[1] : `Paso ${step + 1} de 2 · ${STEPS[step]}`}</h3>{INSTRUCTIONS[step] && <p>{INSTRUCTIONS[step]}</p>}</div>}
 
     {!frozen && <form method="post" onSubmit={save} className={styles.stack}>
       <fieldset disabled={formLocked} className="editor-fieldset" aria-labelledby={`${id}-step`}>
@@ -984,9 +1048,13 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
             <Values rows={[["Moneda de la cuenta", connection?.currency || 'Selecciona una cuenta con moneda verificada'], ['Zona horaria de la cuenta', connection?.timeZone || 'Sin verificar']]}/>
             {(accountIssue || !['COP', 'USD'].includes(connection?.currency) || !connection?.timeZone) && <p className={styles.warning}>{accountIssue || 'Falta verificar la moneda o la zona horaria de la cuenta de anuncios.'} <button type="button" className="text-button" onClick={() => findRequirement('connection')?.focus()}>Elegir cuenta de destino</button></p>}
             {needsCurrencySave && <p className={styles.notice}>Guarda primero el cambio de moneda. El borrador conserva los demás datos, pero no convierte ni guarda importes en la nueva moneda hasta que guardes la cuenta. <button type="submit" className="button subtle" disabled={!form.name.trim()}>Guardar cuenta y borrador</button></p>}
-            <div className={styles.fieldGrid}><fieldset className="editor-fieldset" disabled={needsCurrencySave}>{amount('budgetMinor', 'Presupuesto total (no diario)')}</fieldset>{dateInput('startAt', 'Inicio (hora del dispositivo)')}{dateInput('endAt', 'Fin (hora del dispositivo)')}</div>
+            <div className={styles.fieldGrid}><fieldset className="editor-fieldset" disabled={needsCurrencySave}>{amount('budgetMinor', 'Presupuesto total (no diario)')}</fieldset>{dateInput('startAt', 'Inicio (hora del dispositivo)')}
+              <label className="field">Duración de la campaña<select value={form.durationDays ?? ''} onChange={event=>set('durationDays',Number(event.target.value))}>{form.durationDays == null && <option value="">Fechas guardadas anteriormente</option>}{SOCIAL_DURATION_DAYS.map(value=><option key={value} value={value}>{value} {value===1?'día':'días'}</option>)}</select></label>
+              <p>Fin en la zona de la cuenta: {date(form.endAt,connection?.timeZone)}</p></div>
+            {form.durationDays === 1 ? <p className={styles.warning}>Podrás ver cifras, pero esta campaña no durará lo suficiente para dar recomendaciones.</p> :
+              form.startAt && form.durationDays && <p>Primera fecha posible para sugerencias: {date(socialDurationEnd(form.startAt,3),connection?.timeZone)} si cada anuncio se publica 72 horas completas.</p>}
             <details className={styles.technicalDetails} open={form.targetCostMinor != null || Boolean(invalid.targetCostMinor)}><summary>Opciones de inversión</summary><fieldset className="editor-fieldset" disabled={needsCurrencySave}>{amount('targetCostMinor', 'Meta opcional de costo por resultado (del usuario)')}</fieldset></details>
-            <p>Un conjunto y un anuncio comparten un único total, incluso con dos redes. Inicio futuro, fin posterior, máximo 90 días. No se acepta presupuesto diario abierto. Impuestos/cargos pueden ser adicionales.</p>
+            <p>El presupuesto total no se multiplica por anuncio. El fin se calcula con períodos de 24 horas. Impuestos y cargos pueden ser adicionales.</p>
             {connection?.currency === 'COP' && form.budgetMinor % 100 !== 0 && <p role="alert" className={styles.error}>COP exige un total de pesos enteros representable por Meta. Corrige los centavos; no se redondeará.</p>}
             <p className={styles.help}>Guardar y preparar no activan anuncios pagados. La activación y cada reanudación requieren una aceptación separada del restante real y las fechas originales.</p>
           </> : <>{dateInput('publishAt', 'Publicación programada opcional (hora del dispositivo)')}<p>Aprobar no publica ni programa entregas. Si después autorizas publicar, se usará la fecha elegida o, si está vacía, se enviará cuando se procese en segundo plano. La agenda no garantiza una ejecución puntual.</p><details className={styles.technicalDetails}><summary>Opciones de seguimiento</summary>{field('observationDays', 'Horizonte de observación', { type: 'select', options: [7, 14, 28].map(value => ({ value, label: `${value} días` })) })}<p>Es el tiempo para observar resultados. No borra la publicación ni garantiza entrega.</p></details></>}
@@ -1011,10 +1079,17 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
         </div>}
       </fieldset>
       <footer className={styles.editorFooter}>
-        <div className={styles.actions}>{step === 0 && <button type="button" className="button primary" data-advisor-control={catalogControl('ad-campaign-review')} disabled={formLocked} onClick={() => stepChange(1)}>Continuar a revisión</button>}<button ref={saveDraftRef} type="submit" className={step === 1 && reviewIssue ? 'button primary' : 'button subtle'} data-advisor-control={catalogControl('ad-campaign-save')} disabled={formLocked || !form.name.trim()}>Guardar borrador</button>{step > 0 && <button type="button" className="button subtle" disabled={formLocked} onClick={() => stepChange(0)}>Editar definición</button>}</div>
+        <div className={styles.actions}>{step === 0 && <button type="button" className="button primary" data-advisor-control={catalogControl('ad-campaign-review')} disabled={formLocked} onClick={() => chooseStep(isPaid ? 3 : 1)}>{isPaid ? 'Qué quieres probar' : 'Continuar a revisión'}</button>}<button ref={saveDraftRef} type="submit" className={step === 1 && reviewIssue ? 'button primary' : 'button subtle'} data-advisor-control={catalogControl('ad-campaign-save')} disabled={formLocked || manualSelectionDirty || !form.name.trim()}>Guardar borrador</button>{step > 0 && <button type="button" className="button subtle" disabled={formLocked || manualSelectionDirty} onClick={() => chooseStep(0)}>Editar definición</button>}</div>
+        <button type="button" className="button subtle" disabled={formLocked || manualSelectionDirty || !form.name.trim()} onClick={() => save(undefined, { exit: true })}>Guardar y salir</button>
+        {isPaid && [3,4,1].includes(step) && <button type="button" className="button subtle" disabled={formLocked || manualSelectionDirty} onClick={() => stepChange({3:4,4:1,1:5}[step])}>{({3:'Elegir anuncios',4:'Simular y revisar',1:'Ir a autorizar publicación'})[step]}</button>}
         <p className={styles.help}>Guardar borrador no publica ni autoriza gasto.</p>
       </footer>
     </form>}
+    {!frozen && isPaid && [3,4].includes(step) && <AdvertisingOptions api={api} campaignId={campaign?.id} version={campaign?.version} mode="paid"
+      initialVariable={currentReading?.value?.comparison?.value} cover={asset} disabled={formLocked || formDirty || manualSelectionDirty} onSelected={selectOptions} phase={step === 3 ? 'generate' : 'select'} saved={validation?.experiment}/>}
+    {!frozen && isPaid && step === 4 && <AdvertisingManualOptions api={api} base={campaign || form} cover={asset} stored={campaign?.experiment} saved={validation?.experiment}
+      disabled={formLocked || formDirty} onSave={experiment=>saveSelection({experiment})} onDirty={setManualSelectionDirty}/>}
+    {!frozen && isPaid && [4,1,5].includes(step) && <ApprovedAdQuestions experiment={validation?.experiment} preview/>}
     {audienceActionIssue && (!isPaid || !hasMarkets || frozen) && <p className={styles.notice} tabIndex={-1} data-advisor-control={audienceAction}>{audienceActionIssue}</p>}
 
     {!frozen && step === 1 && form.mode === 'paid' && <InvestmentEstimate title="Antes de invertir" spec={spec}
@@ -1053,7 +1128,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
           advisorControl={audienceMode === 'broad' ? undefined : sharingFocus} audienceAction={!audienceActionIssue && !searchFocus && !referencesFocus ? audienceAction : null}
           onSave={() => save()} onApplied={refreshAudience} onBusy={setAudienceBusy}/>}
     </section>}
-    {!frozen && connection?.integrationMethod === 'browser' && form.mode === 'paid' && form.marketCountries.length > 0 && (step === 1 || audienceMode === 'manual') && <section className={styles.panel}>
+    {!frozen && !campaign?.experiment && connection?.integrationMethod === 'browser' && form.mode === 'paid' && form.marketCountries.length > 0 && ([1,5].includes(step) || step === 0 && audienceMode === 'manual') && <section className={styles.panel}>
       <h3>Preparación privada en Meta · acceso asistido por navegador</h3><p>Puede guardar un borrador privado en Meta sin publicar ni activar inversión. Cualquier edición invalida el resumen efectivo anterior.</p>
       {publicationSettingsIssue && (campaign?.preflight?.kind !== 'validate' || formDirty) && <div className={styles.warning}><p>{publicationSettingsIssue}</p><button type="button" className="button subtle" onClick={() => goToConnection(null)}>Abrir opciones de Meta en Redes sociales</button></div>}
       {!campaign?.preflight?.remoteDraftRef && <label className={styles.checkRow}><input type="checkbox" data-advisor-control={catalogControl('ad-campaign-prepare-browser')} checked={privateConsent} disabled={formLocked||hold||Boolean(publicationSettingsIssue)} onChange={event=>setPrivateConsent(event.target.checked)}/><span>Acepto crear un borrador privado recuperable, sin publicación ni gasto.</span></label>}
@@ -1063,13 +1138,13 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
       {campaign?.preflight?.kind === 'validate' && <p className={styles.notice}>La validación conserva la misma configuración e imagen. Es un borrador, no un anuncio activo.</p>}
     </section>}
 
-    {!frozen && step === 1 && !reviewIssue && (form.mode !== 'paid' || connection?.integrationMethod !== 'browser' || campaign?.preflight?.kind === 'validate' && !formDirty) && <section className={styles.stack} aria-labelledby={`${id}-forecast`}>
+    {!frozen && [1,5].includes(step) && (!reviewIssue || isPaid && campaign?.durationDays && !formDirty) && (campaign?.experiment || campaign?.durationDays || form.mode !== 'paid' || connection?.integrationMethod !== 'browser' || campaign?.preflight?.kind === 'validate' && !formDirty) && <section className={styles.stack} aria-labelledby={`${id}-forecast`}>
       <h3 id={`${id}-forecast`}>Consulta una estimación</h3>
       <form method="post" onSubmit={event => { event.preventDefault(); void estimate(); }} className={styles.panel}>
         <fieldset disabled={busy || loading || preflightPending || uncertain || hold}><legend>Estimación para la configuración guardada</legend>
-          <details className={styles.technicalDetails} open={manualEnabled}><summary data-advisor-control={catalogControl('ad-campaign-forecast-scenario')}>Agregar mi propia hipótesis</summary>
-            {check('Quiero incluir mi hipótesis opcional; no es una predicción del sistema.', manualEnabled, setManualEnabled)}
-            <fieldset disabled={!manualEnabled}><legend>Mi hipótesis para esta estimación</legend><div className={styles.fieldGrid}>
+          <details className={styles.technicalDetails} open={manualEnabled}><summary data-advisor-control={catalogControl('ad-campaign-forecast-scenario')}>Agregar un escenario propio</summary>
+            {check('Quiero incluir un escenario propio; no es un pronóstico del sistema.', manualEnabled, setManualEnabled)}
+            <fieldset disabled={!manualEnabled}><legend>Escenario propio</legend><div className={styles.fieldGrid}>
               <label className="field">Métrica primaria<select name="manualMetric" value={manual.metric} onChange={event => setManual(previous => ({ ...previous, metric: event.target.value }))}><option value="">Selecciona una métrica compatible</option>{manualMetrics.map(key => <option key={key} value={key}>{key.includes('.') ? `${key.split('.')[0]} · ` : ''}{METRICS[key.split('.').at(-1)]}</option>)}</select></label>
               <label className="field">Límite inferior<input name="manualLower" type="number" min="0" step="any" value={manual.lower} onChange={event => setManual(previous => ({ ...previous, lower: event.target.value }))}/></label>
               <label className="field">Límite superior<input name="manualUpper" type="number" min="0" step="any" value={manual.upper} onChange={event => setManual(previous => ({ ...previous, upper: event.target.value }))}/></label>
@@ -1083,18 +1158,31 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
       {form.mode === 'paid'
         ? <details className={styles.technicalDetails}><summary>Audiencia potencial y demás métricas de la estimación</summary><Forecast forecast={economicForecast} includeManual={false}/></details>
         : <Forecast forecast={formDirty ? null : forecast}/>}
-      {hasCurrentForecast && <section className={styles.panel}><h3>Decide si lo apruebas</h3>
+      {isPaid && forecast?.period && !formDirty && <div className={styles.summaryGrid}>
+        {[['Personas que podrías alcanzar','reach'],['Resultado que buscas',primary]].map(([title,metric]) => {
+          const range = forecast.metricRanges?.[metric];
+          return <article key={title} className={styles.card}><h4>{title}</h4>{range ? <><p>{number(range.lower)}–{number(range.upper)} · {METRICS[metric]}</p>
+            <p>{range.sampleCount} campañas comparables · Historial de Meta guardado · {date(forecast.period.from)} – {date(forecast.period.to)}</p></> :
+            <p>No se puede calcular {METRICS[metric].toLowerCase()}: faltan cinco campañas distintas y comparables en los últimos 90 días. Puedes continuar tras revisarlo.</p>}</article>;
+        })}
+        {forecast.preparationIdeas?.map(idea => <article key={idea.field} className={styles.card}><h4>Ajuste de preparación</h4><p>{idea.reason}</p><p>Antes: {idea.before} · Después: {idea.after}</p>
+          {idea.field === 'durationDays' && <button type="button" className="button subtle" onClick={()=>{set('durationDays',3); stepChange(0,'schedule');}}>Elegir 3 días y volver a simular</button>}</article>)}
+      </div>}
+      {hasCurrentForecast && (!isPaid || step === 5) && <section className={styles.panel}><h3>Decide si lo apruebas</h3>
         {!canWriteConnection && <p className={styles.warning}>Aprobación no disponible: selecciona una conexión activa con capacidades de publicación acreditadas. Un token manual es de solo lectura.</p>}
         {form.mode === 'paid' && publicationSettingsIssue && <div className={styles.warning}><p>{publicationSettingsIssue}</p><button type="button" className="button subtle" onClick={() => goToConnection(null)}>Abrir opciones de Meta en Redes sociales</button></div>}
         <p className={styles.notice}>{form.mode === 'paid' ? 'Esta aprobación solo prepara el anuncio. Activar gasto requiere otra confirmación.' : 'Esta aprobación congela la revisión sin publicar ni encolar entregas. Publicar requiere una confirmación aparte en Administrar publicación.'}</p>
         <fieldset tabIndex={-1} data-advisor-control={canWriteConnection&&!formDirty&&validation?.valid?catalogControl(isPaid?'ad-campaign-prepare-paid':'ad-campaign-approve-organic'):undefined} disabled={!canWriteConnection || (form.mode === 'paid' && Boolean(publicationSettingsIssue)) || busy || formDirty || !forecast?.id || !validation?.valid || hold || preflightPending || uncertain}><legend>Autorización de la revisión</legend>
-          {check('Confirmo derechos sobre la imagen o video y su audio, y que revisé el archivo preparado para publicar (derivado).', rights, setRights)}
+          {check(validation?.experiment ? 'Confirmo que revisé y tengo los derechos de todas las piezas elegidas y su audio.' : 'Confirmo derechos sobre la imagen o video y su audio, y que revisé el archivo preparado para publicar (derivado).', rights, setRights)}
+          {forecast?.period && check('Revisé la simulación actual y las cifras que no se pudieron calcular.', forecastReviewed, setForecastReviewed)}
           {warningList.map(item => <div key={item.key}>{check(item.message, warningsAccepted.includes(item.key), checked => setWarningsAccepted(previous => checked ? [...previous, item.key] : previous.filter(key => key !== item.key)))}</div>)}
           {instruction?.needsConfirmation && check('Aporté o edité el cambio solicitado, revisé la instrucción de la recomendación y acepto esta prueba sin aumentar el presupuesto.', recommendationAccepted, setRecommendationAccepted)}
           {form.mode === 'paid' && check(`Confirmo ${money(form.budgetMinor, connection?.currency)} como presupuesto TOTAL y las fechas mostradas. Sólo autorizo preparar, NO activar gasto.`, investment, setInvestment)}
           <details className={styles.technicalDetails}><summary>Identificadores de la autorización exacta</summary><p>Especificación: {forecast?.specHash || 'Primero obtén una estimación'} · estimación: {forecast?.id || 'Sin estimación'}.</p></details>
-          <button type="button" className="button primary" disabled={!rights || warningList.some(item => !warningsAccepted.includes(item.key)) || form.mode === 'paid' && !investment || instruction?.needsConfirmation && !recommendationAccepted || connection?.integrationMethod === 'browser' && form.mode === 'paid' && campaign?.preflight?.kind !== 'validate'} onClick={approve}>{form.mode === 'paid' ? 'Preparar sin activar' : 'Aprobar sin publicar'}</button>
+          <button type="button" className="button primary" disabled={!rights || forecast?.period && !forecastReviewed || warningList.some(item => !warningsAccepted.includes(item.key)) || form.mode === 'paid' && (!investment || Boolean(campaign?.durationDays && !campaign?.experiment)) || instruction?.needsConfirmation && !recommendationAccepted || connection?.integrationMethod === 'browser' && form.mode === 'paid' && (Boolean(campaign?.experiment) || campaign?.preflight?.kind !== 'validate')} onClick={approve}>{form.mode === 'paid' ? 'Preparar sin activar' : 'Aprobar sin publicar'}</button>
         </fieldset>
+        {isPaid && campaign?.durationDays && !campaign.experiment && <p role="status">Elige al menos un anuncio y su criterio antes de preparar la prueba. <button type="button" className="text-button" onClick={()=>chooseStep(4)}>Elegir anuncios</button></p>}
+        {campaign?.experiment && connection?.integrationMethod === 'browser' && <p role="status">La vía asistida no puede comprobar todos los anuncios, su presupuesto por grupo y su medición. Conserva el borrador o elige la conexión oficial si todas las piezas pueden publicarse en ella. No se enviará un subconjunto.</p>}
         {!validation?.valid && <p className={styles.help}>Completa los requisitos de validación del servidor antes de aprobar; guardar un borrador incompleto sigue disponible.</p>}
       </section>}
     </section>}
@@ -1152,6 +1240,7 @@ function CampaignEditor({ api, campaignId = null, connections = [], requirements
       {action.name === 'publish-organic' && <><Configuration spec={action.approved.spec} connection={action.connection} asset={action.asset}/><AssetPreview asset={action.asset} historical/>{check('Confirmo que quiero publicar esta revisión en los destinos y con el horario indicados.', actionForm.publishAccepted, value => setActionForm(previous => ({ ...previous, publishAccepted: value })))}</>}
       {['activate-paid', 'resume', 'resume-restored'].includes(action.name) && <>
         <Values rows={[['Total original', money(spec.budgetMinor, spec.currency)], ['Desde', date(spec.startAt, spec.timeZone)], ['Hasta', date(spec.endAt, spec.timeZone)], ['Zona de cuenta', spec.timeZone]]}/>
+        {spec.experiment && <><p>Se habilitará una campaña para {spec.experiment.ads.length} anuncios en {spec.experiment.groups.length} grupos. El presupuesto se reparte entre grupos, no entre anuncios.</p><ApprovedAdQuestions experiment={spec.experiment}/></>}
         {campaign.mode === 'paid' && <>
           <Values rows={[['Presupuesto restante verificado en Meta', money(actionForm.remainingBudgetMinor, spec.currency)], ['Lectura presupuestaria', date(budget?.checkedAt, spec.timeZone)]]}/>
           {!Number.isSafeInteger(actionForm.remainingBudgetMinor) && <p>Antes de reanudar una entrega con gasto, comprueba su saldo en Meta sin reenviar.</p>}

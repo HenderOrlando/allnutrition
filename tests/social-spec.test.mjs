@@ -49,6 +49,44 @@ test('un mercado editorial no amplía países comprados y conserva el hash hist�
   assert.throws(() => assertSocialMarketCoverage(choice.marketCountries, { ...choice.audience, countries: ['CO', 'PE'] }), /superpongas/);
 });
 
+test('el contrato compara el contenido efectivo y vincula el criterio a una pieza y referencia concretas', () => {
+  const secondary = { ...asset, id: '00000000-0000-4000-8000-000000000007', sha256: 'b'.repeat(64), derivativeSha256: 'b'.repeat(64) };
+  const experiment = { variable: 'copy', referenceIndex: 0, ads: [{ title:'Referencia' }, { title:'Texto nuevo', caption:'Otro texto' }, { title:'Texto e imagen', caption:'Otro texto', assetId:secondary.id, aiDisclosure:false }] };
+  const campaign = config({ experiment });
+  const options = { connection, asset, assets:new Map([[asset.id,asset],[secondary.id,secondary]]), now:NOW };
+  const { spec, specHash } = buildSocialSpec(campaign, options);
+  const [reference, copy, both] = spec.experiment.ads;
+  assert.equal(reference.optionId, spec.experiment.referenceOptionId);
+  assert.equal(reference.criterion.referenceOptionId, copy.optionId);
+  assert.equal(copy.criterion.referenceOptionId, reference.optionId);
+  assert.equal(copy.effective.assetHash, reference.effective.assetHash);
+  assert.deepEqual(copy.differences, ['copy']);
+  assert.deepEqual(both.differences, ['copy','image']);
+  assert.equal(both.groupKey, reference.groupKey);
+  assert.equal(both.criterion.metric, 'linkClicks');
+  assert.notEqual(buildSocialSpec(config({ experiment:{...experiment,referenceIndex:2} }), options).specHash, specHash);
+  assert.throws(() => buildSocialSpec(config({ experiment:{ ...experiment, ads:[experiment.ads[0],{ title:'Otro nombre', assetId:secondary.id, aiDisclosure:false }] } }),
+    { ...options, assets:new Map([[asset.id,asset],[secondary.id,{...asset,id:secondary.id}]]) }), /efectivos idénticos/);
+  assert.throws(() => buildSocialSpec(config({ experiment:{variable:'copy',ads:[experiment.ads[0]]} }), options), /Define una meta/);
+});
+
+test('la agenda nueva deriva quince plazos UTC y la inversión se reparte por grupo, no por anuncio', () => {
+  const durations = [1,3,5,7,9,11,13,15,17,19,21,23,25,27,29];
+  const startAt = '2026-11-01T01:30:00-04:00';
+  for (const durationDays of durations) {
+    const campaign = config({startAt,durationDays});
+    assert.equal(Date.parse(campaign.endAt)-Date.parse(startAt),durationDays*86400000);
+  }
+  for (const durationDays of [0,2,30,'3']) invalid(() => config({startAt,durationDays}));
+  const experiment = {variable:'combination',referenceIndex:0,ads:[
+    {title:'A'}, {title:'B',caption:'Otro texto'}, {title:'C',placements:['facebook_feed']}
+  ]};
+  const result = build(config({ budgetMinor:1000100, durationDays:3, experiment }));
+  assert.deepEqual(result.spec.experiment.groups.map(group=>group.budgetUnits),[5001,5000]);
+  assert.deepEqual(result.spec.experiment.groups.map(group=>group.optionIds.length).sort(),[1,2]);
+  assert.throws(()=>build(config({ budgetMinor:100, durationDays:3, experiment })),/no alcanza/);
+});
+
 // The provider owns its own records; it does not generate a matching candidate from the request.
 function targetingProvider() {
   const officialCity = { ...city, context: { type: 'city', countryCode: 'CO', region: 'Bogotá D.C.', regionId: '1' } };

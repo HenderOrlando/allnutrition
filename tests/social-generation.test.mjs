@@ -9,13 +9,14 @@ import { openStore } from '../lib/db/index.mjs';
 import { entity, insertRow } from '../lib/business/commands.mjs';
 import { saveAssistantSettings, getAssistantSettings } from '../lib/assistant/settings.mjs';
 import { createSocialAsset, uploadSocialAsset, processSocialAssetTurn, getSocialAsset, openSocialAssetContent, socialAssetClientDTO } from '../lib/business/social-media.mjs';
-import { requestSocialGeneration, processSocialGenerationTurn, listSocialGenerations, getSocialGeneration, listSocialGenerationSources, getSocialGenerationBrief, getSocialGenerationBasePreview } from '../lib/business/social-generation.mjs';
+import { requestSocialGeneration, processSocialGenerationTurn, listSocialGenerations, getSocialGeneration, listSocialGenerationSources, getSocialGenerationBrief, getSocialGenerationBasePreview, getSocialOptions, requestSocialOptions } from '../lib/business/social-generation.mjs';
 import { generateOpenAIImage, SOCIAL_IMAGE_MODEL } from '../lib/social/openai-images.mjs';
 import { saveProductImage } from '../lib/media.mjs';
 import { claimJob } from '../lib/business/job-leases.mjs';
 import { saveSocialCampaign, getSocialCampaign } from '../lib/business/social.mjs';
 import { getSocialOffer } from '../lib/business/social-offers.mjs';
 import { buildSocialSpec } from '../lib/business/social-spec.mjs';
+import { createSocialCreativeThread } from '../lib/business/social-creative-threads.mjs';
 
 const at = '2026-11-16T10:00:00.000Z', secret = 'generation-test-synthetic-key-not-real';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -59,6 +60,74 @@ test('consentimiento informado es obligatorio; sin él no hay trabajo ni llamada
   assert.deepEqual(await processSocialGenerationTurn(f.store, { ...f.options, transport: async () => { calls++; throw new Error(); } }), { processed: 0, hasMore: false });
   assert.equal(calls, 0);
   assert.deepEqual(await f.store.db.all(`SELECT * FROM ${f.store.t('social_generation_jobs')}`), []);
+});
+
+test('previsualiza ocho tamaños, reserva un lote privado una sola vez y no reenvía una imagen incierta', async t => {
+  const f = await fixture(t);
+  const draft = await saveSocialCampaign(f.store, { name:'Publicidad de prueba', mode:'paid', requestId:randomUUID() }, f.actorId, f.options);
+  const thread = await createSocialCreativeThread(f.store, { requestId:randomUUID(), campaignId:draft.id }, f.session, f.options);
+  for (const count of [1,3,5,9,13,15,17,21]) {
+    const preview = await getSocialOptions(f.store, draft.id, f.actorId, { count, env:f.env });
+    assert.equal(new Set(preview.options.map(option => option.imageDirection)).size, count);
+    assert.equal(preview.options.length, count);
+  }
+  await assert.rejects(() => getSocialOptions(f.store,draft.id,f.actorId,{ count:4, env:f.env }), { status:400 });
+  const narrow = await getSocialOptions(f.store,draft.id,f.actorId,{ variable:'placement', count:21, env:f.env });
+  assert.equal(narrow.canGenerate,false);
+  assert.deepEqual(await f.store.db.all(`SELECT id FROM ${f.store.t('social_generation_jobs')}`), []);
+  const preview = await getSocialOptions(f.store, draft.id, f.actorId, { env:f.env });
+  const request = { requestId:randomUUID(), threadId:thread.id, threadVersion:thread.version, version:draft.version, variable:preview.variable,
+    count:preview.count, contextHash:preview.contextHash, consent, draftOnly:true };
+  const [first, replay] = await Promise.all([requestSocialOptions(f.store,draft.id,request,f.session,f.options),requestSocialOptions(f.store,draft.id,request,f.session,f.options)]);
+  assert.deepEqual(replay,first);
+  assert.equal(new Set(first.options.map(option => option.optionId)).size,3);
+  await assert.rejects(() => getSocialOptions(f.store,draft.id,randomUUID(),{ requestId:request.requestId }), { status:404 });
+  let calls = 0;
+  const bytes = await image();
+  const transport = async () => {
+    if (++calls === 2) throw new Error('Respuesta perdida');
+    return response(bytes);
+  };
+  for (const _ of [1,2,3,4]) await processSocialGenerationTurn(f.store,{ ...f.options,transport });
+  for (const _ of [1,2]) await processSocialAssetTurn(f.store,f.options);
+  const progress = await getSocialOptions(f.store,draft.id,f.actorId,{ requestId:request.requestId });
+  assert.equal(calls,3);
+  assert.equal(progress.options.filter(option => option.state === 'uncertain').length,1);
+  assert.equal(progress.options.filter(option => option.state === 'duplicate').length,1);
+  assert.equal(progress.generated,1);
+  assert.equal((await getSocialCampaign(f.store,draft.id)).version,draft.version);
+});
+
+test('21 opciones conservan su identidad y selección sin copiar textos ni reducir el lote', async t => {
+  const f = await fixture(t);
+  const draft = await saveSocialCampaign(f.store,{name:'Comparación de piezas',mode:'paid',requestId:randomUUID()},f.actorId,f.options);
+  const thread = await createSocialCreativeThread(f.store,{requestId:randomUUID(),campaignId:draft.id},f.session,f.options);
+  const preview = await getSocialOptions(f.store,draft.id,f.actorId,{count:21,env:f.env});
+  const input = {requestId:randomUUID(),threadId:thread.id,threadVersion:thread.version,version:draft.version,count:21,variable:'image',contextHash:preview.contextHash,consent,draftOnly:true};
+  const queued = await requestSocialOptions(f.store,draft.id,input,f.session,f.options);
+  const ids = queued.options.map(option=>option.optionId);
+  assert.equal(new Set(ids).size,21);
+  let calls=0;
+  const transport = async () => response(await sharp({create:{width:400,height:500,channels:3,background:{r:10*++calls,g:60,b:110}}}).png().toBuffer());
+  for (let i=0;i<21;i++) {
+    await processSocialGenerationTurn(f.store,{...f.options,transport});
+    await processSocialAssetTurn(f.store,f.options);
+  }
+  const batch = await getSocialOptions(f.store,draft.id,f.actorId,{requestId:input.requestId});
+  assert.equal(calls,21);
+  assert.equal(batch.generated,21);
+  assert.deepEqual(batch.options.map(option=>option.optionId),ids);
+  let version = draft.version;
+  for (const count of [1,2,3]) {
+    const options = batch.options.slice(0,count).map(option=>({optionId:option.optionId,imageVersion:option.image.version}));
+    const saved = await saveSocialCampaign(f.store,{id:draft.id,version,requestId:randomUUID(),optionSelection:{
+      batchId:batch.id, options, useGeneratedImages:true, referenceOptionId:options[0].optionId, ...(count===1 ? {target:20} : {marginPercent:10})
+    }},f.actorId,f.options);
+    version = saved.version;
+    const current = await getSocialCampaign(f.store,draft.id);
+    assert.deepEqual(current.experiment.ads.map(ad=>ad.generatedOptionId),ids.slice(0,count));
+  }
+  assert.equal((await getSocialOptions(f.store,draft.id,f.actorId,{requestId:input.requestId})).options.length,21);
 });
 
 test('ambas fuentes envían bytes locales reales a edits; original y derivado quedan revisables sin publicar ni filtrar secretos', async t => {

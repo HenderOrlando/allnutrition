@@ -23,7 +23,6 @@ import library from './AdvertisingLibrary.module.css';
 const ROOT = '/api/admin/social';
 const tabs = [{ id: 'campaigns', label: 'Publicaciones y campañas' }, { id: 'assets', label: 'Biblioteca' }, { id: 'results', label: 'Resultados' }];
 const origins = [{ id: 'local', label: 'Creadas en All Nutrition' }, { id: 'meta', label: 'Consultadas en Meta' }];
-const journey = ['Pieza creativa', 'Tipo de publicación', 'Configuración y revisión'];
 const states = { draft: 'Borrador', ready: 'Preparada', scheduled: 'Programada', publishing: 'En preparación o publicación', partial: 'Publicación parcial', published: 'Publicada', in_review: 'En revisión de Meta', active: 'Activa', paused: 'Pausada', completed: 'Finalizada', failed: 'Falló', needs_attention: 'Requiere atención', cancelled: 'Cancelada', queued: 'En cola', preparing: 'Preparando', uncertain: 'Envío incierto: comprobar estado en Meta sin reenviar', blocked: 'Bloqueada', connected: 'Conectada', reconnect_required: 'Sesión vencida o revocada: reconectar', disconnected: 'Desconectada', login_required: 'Necesita iniciar sesión', login_in_progress: 'Acceso en curso; control exclusivo', challenge_required: 'Desafío pendiente: intervención humana', layout_changed: 'Interfaz incompatible: revalidar adaptador' };
 const ASSET_STATES = { uploading: 'Carga pendiente o en curso', processing: 'Preparando imagen o video', ready: 'Lista para revisar', failed: 'No se pudo preparar', archived: 'Archivada', missing_file: 'Archivo no disponible' };
 const objectives = { whatsapp: 'Consultas por WhatsApp', traffic: 'Clics al sitio web', reach: 'Alcance', engagement: 'Interacción' };
@@ -168,26 +167,29 @@ export default function AdvertisingWorkspace({ api, view, onViewChange, onStudio
   const refreshKey = `${revision}:${refresh}`;
   const connectionRead = useRead(api, remote ? null : ROOT + '/connections', refreshKey);
   const connections = connectionRead.data?.connections || [];
+  const libraryRecord = tab === 'assets' ? view.record || null : null;
+  const libraryQuery = tab === 'assets' && !libraryRecord ? new URLSearchParams({
+    limit: '20', offset: String((Number(view.page || 1) - 1) * 20),
+    ...(view.q && { q: view.q }), ...(Object.hasOwn(ASSET_STATES, view.status || '') && { state: view.status })
+  }).toString() : '';
   const pendingAssets = inventory.data?.assets.some(item => ['uploading', 'processing'].includes(item.state));
   useEffect(() => {
-    if (remote) return;
+    if (remote || tab !== 'assets') return;
     const controller = new AbortController(); let active = true, timer;
     async function load() {
       if (!active) return;
       if (pendingAssets && tab === 'assets' && document.hidden) { timer = setTimeout(load, 5000); return; }
       setInventory(previous => ({ ...previous, loading: true }));
       try {
-        const assets = []; let snapshot, offset = 0;
-        do {
-          snapshot = await api(`${ROOT}/assets?limit=100&offset=${offset}`, { signal: controller.signal });
-          assets.push(...snapshot.assets); offset += snapshot.assets.length;
-        } while (snapshot.assets.length === 100 && active);
-        if (active) setInventory({ data: { ...snapshot, assets }, error: '', loading: false, fetchedAt: new Date().toISOString() });
+        const snapshot = libraryRecord
+          ? { assets: [await api(`${ROOT}/assets/${encodeURIComponent(libraryRecord)}`, { signal: controller.signal })] }
+          : await api(`${ROOT}/assets?${libraryQuery}`, { signal: controller.signal });
+        if (active) setInventory({ data: snapshot, error: '', loading: false, fetchedAt: new Date().toISOString() });
       } catch (cause) { if (active && cause.name !== 'AbortError') setInventory(previous => ({ ...previous, error: cause.message, loading: false })); }
       if (active && pendingAssets && tab === 'assets') timer = setTimeout(load, 5000);
     }
     void load(); return () => { active = false; controller.abort(); clearTimeout(timer); };
-  }, [api, refreshKey, tab, remote, Boolean(pendingAssets)]);
+  }, [api, refreshKey, tab, remote, libraryQuery, libraryRecord, Boolean(pendingAssets)]);
   const listParams = new URLSearchParams({ page: String(view.page || 1) });
   for (const key of ['q', 'mode', 'network', 'objective', 'status']) if (view[key]) listParams.set(key, view[key]);
   const listPath = tab === 'campaigns' && !remote && !view.record ? `${ROOT}/campaigns?${listParams}` : null;
@@ -196,16 +198,17 @@ export default function AdvertisingWorkspace({ api, view, onViewChange, onStudio
   useEffect(() => { setListPending(Boolean(campaignRead.data?.campaigns.some(pendingCampaign))); }, [campaignRead.data]);
   const change = patch => onViewChange({ ...patch, page: patch.page ?? 1 });
   const navigate = patch => onNavigate ? onNavigate({ section: 'advertising', ...patch }) : change(patch);
-  const committed = useCallback(result => {
+  const committed = useCallback((result, { exit = false } = {}) => {
     // Only release this editor's interaction after its complete commit chain.
     // Other owners remain guarded by the parent navigation machinery.
     report('editor', { dirty: false, busy: false });
     // Only a newly assigned record needs canonical navigation; saving in place keeps Back intact.
-    if (result?.id && (callbacks.current.view.record !== result.id || callbacks.current.view.tab !== 'campaigns')) callbacks.current.onViewChange({ tab: 'campaigns', record: result.id, page: 1 });
+    if (exit) callbacks.current.onViewChange({ tab: 'campaigns', record: null, studio: null, page: 1 });
+    else if (result?.id && (callbacks.current.view.record !== result.id || callbacks.current.view.tab !== 'campaigns')) callbacks.current.onViewChange({ tab: 'campaigns', record: result.id, page: 1 });
     setRefresh(value => value + 1);
   }, [report]);
-  const startStudio = () => change({ tab: 'campaigns', record: 'new', studio: null, mode: null, objective: null });
-  const editorProps = { api, connections, requirements: connectionRead.data?.requirements, assets: inventory.data?.assets,
+  const startPublication = (mode = null, { asset = null, studio = null } = {}) => change({ tab: 'campaigns', record: 'new', studio, asset, mode, objective: null });
+  const editorProps = { api, connections, requirements: connectionRead.data?.requirements,
     onSaved: committed, onNavigate: navigate, onInteractionStateChange: editorReport, onComposerState: editorComposerReport, onMutation: invalidate, revision, campaignCatalogRequest };
   const campaignFilters = [
     ['q', 'Búsqueda', view.q], ['mode', 'Tipo de publicación', { organic: 'Publicación sin inversión', paid: 'Anuncio pagado' }[view.mode]],
@@ -231,21 +234,20 @@ export default function AdvertisingWorkspace({ api, view, onViewChange, onStudio
     }}/>}
     {notice && <p className={styles.notice} role="status">{notice}</p>}
     {remote ? <MetaCampaignInventory api={api} view={view} revision={revision} onChange={patch => navigate({ ...view, ...patch })} onOpenLocal={record => navigate({ tab: 'campaigns', record })}/> : tab === 'campaigns' && view.record ? <>
-      <ReadStatus state={connectionRead} label="cuentas conectadas" onRetry={() => setRefresh(value => value + 1)}/><ReadStatus state={inventory} label="imágenes y videos privados" onRetry={() => setRefresh(value => value + 1)}/>
+      <ReadStatus state={connectionRead} label="cuentas conectadas" onRetry={() => setRefresh(value => value + 1)}/>
       {view.record === 'new' ? <NewPublication view={view} editorProps={editorProps} onThread={onStudioThread} onInteractionStateChange={generationReport}
         assisted={assistantOpenRequest?.open?.target === 'campaign-draft' && assistantOpenRequest.open.view?.record === 'new'}
-        onOpenCampaign={id => change({ record: id, studio: null })} onBack={() => change({ record: 'new', studio: view.studio })}
-        onExit={() => change({ record: null, studio: null })}/>
+        onOpenCampaign={id => change({ record: id, studio: null })} onChooseMode={mode => change({ record: 'new', mode, studio: view.studio, asset: view.asset })}
+        onBack={() => change({ record: 'new', mode: null, studio: null })} onExit={() => change({ record: null, studio: null, mode: null })}/>
         : <AdvertisingCampaignEditor {...editorProps} campaignId={view.record} advisorFocus={campaignFocus} onAdvisorFocusHandled={campaignFocusHandled}/>}
     </> : tab === 'campaigns' ? <>
       <section className={styles.startPanel} aria-labelledby="advertising-start-title">
         <div><p className={styles.eyebrow}>De la idea a los resultados</p><h2 id="advertising-start-title">Prepara tu próxima publicación</h2><p>No necesitas conectar Meta para empezar. Guarda un borrador, revísalo y decide más adelante si lo publicas.</p></div>
-        <button type="button" className="button primary" onClick={startStudio}>Crear publicación o campaña</button>
-        <ol aria-label="Recorrido de una publicación">
-          <li><strong>1. Crea</strong><span>Usa el chat creativo, sube un archivo o empieza solo con tu idea.</span></li>
-          <li><strong>2. Revisa</strong><span>Completa el mensaje y resuelve lo que falte antes de aprobar.</span></li>
-          <li><strong>3. Aprende</strong><span>Abre los resultados, comprueba la evidencia y prepara una variante.</span></li>
-        </ol>
+        <div className={styles.actions}>
+          <button type="button" className="button primary" onClick={() => startPublication('paid')}>Crear campaña con presupuesto</button>
+          <button type="button" className="button subtle" onClick={() => startPublication('organic')}>Publicar sin pagar</button>
+          <button type="button" className="button subtle" onClick={() => startPublication(null, { studio: 'new' })}>Abrir Estudio visual</button>
+        </div>
       </section>
       <section className={styles.queryPanel} aria-label="Buscar y filtrar publicaciones">
         <div className={styles.listTitle}><h2>Tus publicaciones y campañas</h2>{currentCampaignQuery && campaignRead.data && <span className={styles.badge}>{campaignRead.data.total} {campaignRead.data.total === 1 ? 'registro' : 'registros'}</span>}</div>
@@ -265,7 +267,7 @@ export default function AdvertisingWorkspace({ api, view, onViewChange, onStudio
       {campaignRead.data && !currentCampaignQuery && <p role="status" className={styles.warning}>Resultados de la consulta anterior; actualizando filtros</p>}
       {campaignRead.data && <div inert={!currentCampaignQuery} aria-busy={campaignRead.loading}>
         <div className={styles.recordGrid}>{campaignRead.data.campaigns.map(campaign => <CampaignRow key={campaign.id} campaign={campaign}
-          asset={inventory.data?.assets.find(item => item.id === campaign.assetId && item.state === 'ready')}
+          asset={campaign.previewAsset}
           onOpen={() => change({ record: campaign.id })}
           onResults={resultsFocus => change({ tab: 'results', record: campaign.id, resultsFocus: resultsFocus || null })}
           onMeta={reference => navigate({ tab: 'campaigns', source: 'meta', account: reference.accountId, metaCampaign: reference.resourceId, connection: reference.connectionId, snapshot: reference.snapshotId, allAccounts: '1', allConnections: '1' })}/>)}</div>
@@ -277,7 +279,8 @@ export default function AdvertisingWorkspace({ api, view, onViewChange, onStudio
       <PrivatePieces api={api} onResume={id => change({ tab: 'campaigns', record: 'new', studio: id, mode: null, objective: null })}/>
     </> : tab === 'assets' ? <>
       <AssetsPanel api={api} view={view} inventory={inventory} change={change} report={report} onMutation={invalidate}
-        onAssetChange={updateLibraryAsset} onStartStudio={startStudio} onRetry={() => setRefresh(value => value + 1)}
+        onAssetChange={updateLibraryAsset} onStartStudio={() => startPublication(null, { studio: 'new' })}
+        onUseAsset={asset => startPublication(null, { asset: asset.id })} onRetry={() => setRefresh(value => value + 1)}
         assistedUpload={!view.record && (assetCatalogRequest?.id || (assistantOpenRequest?.open?.target === 'asset-metadata' && assistantOpenContext?.requestId === assistantOpenRequest.requestId && assistantOpenRequest.requestId))}/>
       {!view.record && <details className={styles.guide}><summary data-advisor-control="ad-legacy-generation-history">Historial de imágenes anterior al estudio</summary><LegacyGenerationHistory api={api}/></details>}
     </> : <>
@@ -297,34 +300,41 @@ export default function AdvertisingWorkspace({ api, view, onViewChange, onStudio
   </section>;
 }
 
-function NewPublication({ view, editorProps, onThread, onInteractionStateChange, onOpenCampaign, onBack, onExit, assisted }) {
-  const [selection, setSelection] = useState(undefined), [mode, setMode] = useState(null);
+function NewPublication({ view, editorProps, onThread, onInteractionStateChange, onOpenCampaign, onChooseMode, onBack, onExit, assisted }) {
+  const [selection, setSelection] = useState(null);
+  const [showStudio, setShowStudio] = useState(Boolean(view.studio || editorProps.campaignCatalogRequest?.focus === 'ad-campaign-skip'));
   const heading = useRef(null);
-  useEffect(() => { if (selection !== undefined && !mode) heading.current?.focus(); }, [selection, mode]);
-  useEffect(() => { if (assisted) setMode(value => value || view.mode || 'organic'); }, [assisted, view.mode]);
-  function back() {
-    if (onBack() === false) return;
-    setMode(null); setSelection(undefined);
-  }
-  const stage = mode ? 2 : selection !== undefined ? 1 : 0;
-  return <div className={styles.stack}>
-    <ol className={styles.journey} aria-label="Etapas de creación">{journey.map((label, index) => <li key={label} aria-current={index === stage ? 'step' : undefined}><span aria-hidden="true">{index < stage ? '✓' : index + 1}</span>{label}</li>)}</ol>
-    {mode ? <>
-      <div className={styles.actions}><button type="button" className="text-button" onClick={back}>Volver al estudio</button></div>
-      <AdvertisingCampaignEditor {...editorProps} campaignId="new" initialMode={mode} initialObjective={view.objective || 'engagement'} studioThread={selection || null} studioId={view.studio} onStudioThread={onThread}/>
-    </> : selection !== undefined ? <section className={`${styles.card} ${styles.stack}`} aria-label="Elegir tipo de publicación">
-      <header><p className={styles.eyebrow}>Elige una ruta</p><h2 ref={heading} tabIndex={-1} data-advisor-control="ad-campaign-choose-mode">¿Qué quieres publicar?</h2>
-        <p>{selection?.selectedAsset ? <>Pieza elegida: <strong>{selection.selectedAsset.name}</strong>.</> : 'Puedes añadir una imagen o un video más adelante.'}</p>
-      </header>
-      <div className={styles.fieldGrid}>
-        <button type="button" className={styles.modeChoice} aria-labelledby="ad-mode-organic" aria-describedby="ad-mode-organic-help" onClick={() => setMode('organic')}><strong id="ad-mode-organic">Publicación sin inversión</strong><small id="ad-mode-organic-help">Comparte contenido en Facebook o Instagram sin pagar por distribución.</small></button>
-        <button type="button" className={styles.modeChoice} aria-labelledby="ad-mode-paid" aria-describedby="ad-mode-paid-help" onClick={() => setMode('paid')}><strong id="ad-mode-paid">Anuncio pagado</strong><small id="ad-mode-paid-help">Define público, fechas y presupuesto. Activar el gasto requiere otra confirmación.</small></button>
-      </div>
-      <div className={styles.actions}><button type="button" className="text-button" onClick={back}>Volver al estudio</button></div>
-    </section> : <AdvertisingGeneration api={editorProps.api} assets={editorProps.assets} threadId={view.studio} onThreadCreated={thread => onThread?.(thread.id)}
-      onUseAsset={(_asset, thread) => setSelection(thread)} onOpenCampaign={onOpenCampaign} onInteractionStateChange={onInteractionStateChange} onMutation={editorProps.onMutation}
-      catalogRequest={editorProps.campaignCatalogRequest} advisorStudioEntry={editorProps.campaignCatalogRequest?.focus==='ad-campaign-skip'} onSkip={() => { if (onBack() !== false) setSelection(null); }} onExit={onExit}/>}
+  const mode = view.mode || (assisted ? 'organic' : null);
+  const assetPath = view.asset ? `${ROOT}/assets/${encodeURIComponent(view.asset)}` : null;
+  const assetRead = useRead(editorProps.api, assetPath, editorProps.revision);
+  const initialAsset = assetPath && assetRead.path === assetPath && assetRead.data?.state === 'ready' ? assetRead.data : null;
+  const threadId = view.studio === 'new' ? null : view.studio;
+  useEffect(() => { if (!mode && !showStudio) heading.current?.focus(); }, [mode, showStudio]);
+  useEffect(() => {
+    if (view.studio || editorProps.campaignCatalogRequest?.focus === 'ad-campaign-skip') setShowStudio(true);
+  }, [view.studio, editorProps.campaignCatalogRequest?.id]);
+  if (mode && !showStudio) return <div className={styles.stack}>
+    {assetPath && !initialAsset && !assetRead.error && assetRead.path !== assetPath ? <p role="status">Leyendo el archivo de la biblioteca…</p> : <>
+    {assetPath && !initialAsset && <p role="alert">{assetRead.error || 'El archivo de la biblioteca ya no está disponible. Elige otro o continúa sin pieza.'}</p>}
+    <button type="button" className="text-button" onClick={() => onBack()}>Cambiar tipo de publicación</button>
+    <AdvertisingCampaignEditor {...editorProps} key={mode} campaignId="new" initialMode={mode} initialObjective={view.objective || 'engagement'}
+      initialAsset={initialAsset} studioThread={selection} studioId={threadId} onStudioThread={onThread}/>
+    </>}
   </div>;
+  if (showStudio) return <AdvertisingGeneration api={editorProps.api} threadId={threadId} baseAsset={initialAsset} onThreadCreated={thread => onThread?.(thread.id)}
+    onUseAsset={(_asset, thread) => { setSelection(thread); setShowStudio(false); }} onOpenCampaign={onOpenCampaign} onInteractionStateChange={onInteractionStateChange}
+    onMutation={editorProps.onMutation} catalogRequest={editorProps.campaignCatalogRequest} advisorStudioEntry={editorProps.campaignCatalogRequest?.focus === 'ad-campaign-skip'}
+    onSkip={() => setShowStudio(false)} onExit={onExit}/>;
+  return <section className={`${styles.card} ${styles.stack}`} aria-label="Elegir tipo de publicación">
+    <header><h2 ref={heading} tabIndex={-1} data-advisor-control="ad-campaign-choose-mode">¿Qué quieres publicar?</h2>
+      {(selection?.selectedAsset || initialAsset) && <p>Pieza elegida: <strong>{(selection?.selectedAsset || initialAsset).name}</strong>.</p>}
+    </header>
+    <div className={styles.fieldGrid}>
+      <button type="button" className={styles.modeChoice} aria-labelledby="ad-mode-paid" aria-describedby="ad-mode-paid-help" onClick={() => onChooseMode('paid')}><strong id="ad-mode-paid">Crear campaña con presupuesto</strong><small id="ad-mode-paid-help">Define qué quieres lograr. La inversión se autoriza por separado.</small></button>
+      <button type="button" className={styles.modeChoice} aria-labelledby="ad-mode-organic" aria-describedby="ad-mode-organic-help" onClick={() => onChooseMode('organic')}><strong id="ad-mode-organic">Publicar sin pagar</strong><small id="ad-mode-organic-help">Comparte en Facebook o Instagram sin pagar por distribución.</small></button>
+    </div>
+    <button type="button" className="button subtle" data-advisor-control="Estudio visual" onClick={() => setShowStudio(true)}>Abrir Estudio visual</button>
+  </section>;
 }
 
 function PrivatePieces({ api, onResume }) {
@@ -366,9 +376,9 @@ function CampaignRow({ campaign, asset, onOpen, onResults, onMeta }) {
   const confirmed = deliveries.some(delivery => delivery.remoteId && delivery.lastConfirmedAt &&
     (campaign.mode === 'paid' ? ['active', 'completed'].includes(delivery.lastConfirmedState) : delivery.state === 'published' || delivery.lastConfirmedState === 'published'));
   const needsCheck = ['partial', 'needs_attention', 'failed'].includes(campaign.state) || deliveries.some(item => item.state === 'uncertain');
-  const next = campaign.state === 'draft' ? 'Continuar borrador' : needsCheck ? 'Comprobar en Meta sin reenviar' :
+  const next = campaign.state === 'draft' ? 'Continuar' : needsCheck ? 'Comprobar en Meta sin reenviar' :
     awaitingPublication ? campaign.publishAt ? 'Revisar programación' : 'Revisar publicación' :
-    campaign.state === 'ready' && campaign.mode === 'paid' ? 'Revisar inversión' : confirmed ? 'Ver resultados' : 'Ver progreso';
+    campaign.state === 'ready' && campaign.mode === 'paid' ? 'Revisar antes de activar' : confirmed ? 'Ver resultados' : 'Ver progreso';
   const status = awaitingPublication ? 'Aprobada, pendiente de publicar' : campaign.mode === 'paid' && campaign.state === 'ready' ? 'Preparada, sin gasto autorizado' : states[campaign.state] || campaign.state;
   const syncDates = deliveries.map(item => item.metricSync?.lastCompletedAt).filter(Boolean).sort();
   const spendSummary = campaign.lastMeasurementSummary, spend = spendSummary?.spendMinor;
@@ -402,7 +412,7 @@ function CampaignRow({ campaign, asset, onOpen, onResults, onMeta }) {
 }
 
 
-function AssetsPanel({ api, view, inventory, change, report, onMutation, onAssetChange, onStartStudio, onRetry, assistedUpload }) {
+function AssetsPanel({ api, view, inventory, change, report, onMutation, onAssetChange, onStartStudio, onUseAsset, onRetry, assistedUpload }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadInteraction, setUploadInteraction] = useState({ dirty: false, busy: false });
   const [archive, setArchive] = useState(null), [busy, setBusy] = useState(false);
@@ -415,10 +425,9 @@ function AssetsPanel({ api, view, inventory, change, report, onMutation, onAsset
     report('assets-upload', state);
   }, [report]);
   const assets = inventory.data?.assets || [], stateFilter = Object.hasOwn(ASSET_STATES, view.status || '') ? view.status : '';
-  const query = (view.q || '').trim().toLocaleLowerCase('es');
   const record = view.record || null;
-  const filtered = record ? [] : assets.filter(asset => (!stateFilter || asset.state === stateFilter) && (!query || [asset.name, asset.originalName].some(value => (value || '').trim().toLocaleLowerCase('es').includes(query))));
-  const page = Number(view.page || 1), pages = Math.max(1, Math.ceil(filtered.length / 20)), visible = filtered.slice((page - 1) * 20, page * 20);
+  const total = inventory.data?.total || 0;
+  const page = Number(view.page || 1), pages = Math.max(1, Math.ceil(total / 20)), visible = record ? [] : assets;
   const selected = record ? assets.find(asset => asset.id === record) : null;
   const selectedId = selected?.id;
   const activeFilters = [[view.q && 'q', 'Búsqueda', view.q], [stateFilter && 'status', 'Estado', ASSET_STATES[stateFilter]]].filter(([key]) => key);
@@ -488,7 +497,7 @@ function AssetsPanel({ api, view, inventory, change, report, onMutation, onAsset
       {actionNotice}
       {selected ? <AssetDetails key={selected.id} asset={selected} heading={detailHeading} busy={busy}
         error={actionError('retry-processing')} onRetryProcessing={() => action(selected, 'retry-processing')}
-        onArchive={event => openArchive(selected, event)} onStartStudio={onStartStudio} onUpload={openUpload}/>
+        onArchive={event => openArchive(selected, event)} onUseAsset={() => onUseAsset(selected)} onUpload={openUpload}/>
         : <div className={`admin-empty ${styles.empty}`}><h2 ref={detailHeading} tabIndex={-1}>Archivo de la biblioteca</h2>
           {inventory.data && !inventory.loading && !inventory.error && <><p role="status">El archivo no aparece en la lectura actual. Reintenta la consulta; no se sustituye por otro archivo.</p>
             <button type="button" className="button subtle" onClick={onRetry}>Reintentar lectura</button></>}
@@ -515,14 +524,14 @@ function AssetsPanel({ api, view, inventory, change, report, onMutation, onAsset
       {actionNotice}
       <section ref={gallery} className={library.gallery} aria-labelledby="advertising-library-gallery">
         <div className={library.galleryHeading}><h2 ref={listHeading} tabIndex={-1} id="advertising-library-gallery">Imágenes y videos guardados</h2>
-          {inventory.data && <span className={styles.badge}>{filtered.length} {filtered.length === 1 ? 'archivo' : 'archivos'}</span>}</div>
+          {inventory.data && <span className={styles.badge}>{total} {total === 1 ? 'archivo' : 'archivos'}</span>}</div>
         {visible.length > 0 && <div className={library.grid}>{visible.map(asset => <AssetCard key={asset.id} asset={asset} onOpen={() => change({ record: asset.id, page })}/>)}</div>}
         {inventory.data && !inventory.loading && !inventory.error && !visible.length && <div className={`admin-empty ${styles.empty}`}>
-          {filtered.length ? <><h3>Esta página no tiene archivos</h3><button type="button" className="button subtle" onClick={() => change({ page: 1 })}>Ir a la primera página</button></>
+          {total ? <><h3>Esta página no tiene archivos</h3><button type="button" className="button subtle" onClick={() => change({ page: 1 })}>Ir a la primera página</button></>
             : activeFilters.length ? <h3>No hay imágenes o videos con estos filtros</h3>
             : <><h3>Aún no hay imágenes ni videos</h3><p>Sube tu primer archivo privado o crea una imagen en el estudio.</p></>}
         </div>}
-        {pages > 1 && <Pagination page={page} pages={pages} total={filtered.length} disabled={inventory.loading} onPage={value => change({ page: value, record: null })}/>}
+        {pages > 1 && <Pagination page={page} pages={pages} total={total} disabled={inventory.loading} onPage={value => change({ page: value, record: null })}/>}
       </section>
     </>}
     {uploadOpen && <AssetUploadDialog api={api} quota={inventory.data?.quota} interaction={uploadInteraction} onInteractionStateChange={uploadReport}
@@ -570,13 +579,13 @@ function AssetCard({ asset, onOpen }) {
   </article>;
 }
 
-function AssetDetails({ asset, heading, busy, error, onRetryProcessing, onArchive, onStartStudio, onUpload }) {
+function AssetDetails({ asset, heading, busy, error, onRetryProcessing, onArchive, onUseAsset, onUpload }) {
   const [failedPreviewVersion, setFailedPreviewVersion] = useState(null);
   const canReview = asset.state === 'ready' && asset.derivativeSha256 && failedPreviewVersion !== asset.version;
   const canRetry = asset.state === 'failed' && asset.originalSha256 && asset.originalBytes > 0;
   const canArchive = ['ready', 'failed'].includes(asset.state);
   const nextStep = {
-    ready: canReview ? 'Revisa la vista previa antes de usarla. Al preparar una publicación en el estudio, elige este archivo desde la biblioteca.' : 'Comprueba la vista previa privada antes de usar el archivo en una publicación.',
+    ready: canReview ? 'Revisa la vista previa y úsala en una campaña o publicación nueva.' : 'Comprueba la vista previa privada antes de usar el archivo en una publicación.',
     uploading: `La reserva vence el ${date(asset.uploadExpiresAt)}. Si la carga se interrumpió, espera el diagnóstico o sube un archivo nuevo. La reserva no confirma que el archivo se haya recibido.`,
     processing: 'Espera a que termine la preparación y verificación en segundo plano. Todavía no puedes usar el archivo.',
     failed: canRetry ? 'Se registró un original privado. Puedes solicitar otra preparación si el original sigue íntegro, o subir una versión corregida.' : 'No hay un original que se pueda volver a procesar. Corrige el archivo y súbelo de nuevo.',
@@ -593,7 +602,7 @@ function AssetDetails({ asset, heading, busy, error, onRetryProcessing, onArchiv
         {asset.reviewRequired && <p>Comprueba producto, etiquetas, texto y derechos al revisar la pieza. No se publica automáticamente.</p>}
         {asset.diagnostic && <p className={styles.warning}>{asset.diagnostic.message || asset.diagnostic.code}</p>}
         <AssetActionError error={error}/>
-        {canReview && <button type="button" className="button primary" onClick={onStartStudio}>Ir al estudio</button>}
+        {canReview && <button type="button" className="button primary" onClick={onUseAsset}>Usar este archivo</button>}
         {canRetry && <button type="button" className="button primary" data-advisor-control="advertising-asset-retry" disabled={busy} onClick={onRetryProcessing}>{busy ? 'Enviando solicitud…' : 'Reintentar procesamiento'}</button>}
         {asset.state === 'failed' && <button type="button" className={`button ${canRetry ? 'subtle' : 'primary'}`} disabled={busy} aria-haspopup="dialog" onClick={onUpload}>Subir archivo privado</button>}
       </div>

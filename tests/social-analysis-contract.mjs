@@ -91,6 +91,22 @@ async function approveFixture(f, forecast, { organic = false } = {}) {
   return { deliveryId, spec, approved };
 }
 const cases = [
+  ['effective selection can be simulated locally without publish permissions or provider calls', async store => {
+    const f = await fixture(store);
+    await patch(store,'social_connections',f.connectionId,{capabilities:{adsPublish:false,insights:false}},true);
+    const change = await saveSocialCampaign(store,{id:f.campaign.id,version:f.campaign.version,requestId:randomUUID(),durationDays:1,
+      experiment:{variable:'copy',referenceIndex:0,ads:[{title:'Referencia'},{title:'Variante',caption:'Mensaje nuevo'}]}},f.actorId,{now:NOW});
+    const simulated = await f.estimate({version:change.version});
+    assert.equal(simulated.optionCount,2);
+    assert.equal(simulated.source,'insufficient');
+    assert.equal(simulated.audienceEstimate.lower,null);
+    assert.equal(simulated.preparationIdeas[0].after,3);
+    assert.equal(f.remote.calls.length,0);
+    assert.deepEqual(await store.db.all(`SELECT id FROM ${store.t('social_deliveries')}`),[]);
+    const second = await saveSocialCampaign(store,{id:f.campaign.id,version:change.version,requestId:randomUUID(),durationDays:3},f.actorId,{now:NOW});
+    const edited = await f.estimate({version:second.version});
+    assert.notEqual(edited.specHash,simulated.specHash);
+  }],
   ['audience GET and rational history preserve zero, replay and financial revision', async store => {
     const f = await fixture(store), records = await history(f), before = await store.db.get(`SELECT value FROM ${store.t('counters')} WHERE id='business_revision'`), requestId = randomUUID();
     const result = await f.estimate({ requestId }), calls = f.remote.calls.length;

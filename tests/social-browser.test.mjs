@@ -643,6 +643,46 @@ test('controles rechazan mejoras, recorte, IA y estructura externas sin activar;
   assert.equal(rejected.data.state, 'failed'); assert.match(rejected.data.evidence.reason, /review rejected/i);
 });
 
+test('adsPublish nativo no prueba una selección completa ni permite adoptar, conciliar o activar sólo una pieza', async t => {
+  const env = await environment(t), { bound, observed } = await login(env.client, session());
+  assert.equal(observed.data.capabilities.adsPublish, true);
+  const legacy = { ...paidSpec(env.media), budgetMinor: 1_000_100 };
+  env.provider.state.remainingBudget = '10001.00';
+  const prepared = await prepare(bound, legacy, env.media);
+  const delivery = { ...prepared, id: prepared.deliveryId, remoteDraftRef: prepared.ref, state: 'ready' };
+  const objects = structuredClone([...env.provider.objects]), uploads = env.provider.uploads.size;
+
+  for (const layout of [[0], [0, 0, 0], [0, 0, 1]]) {
+    const ads = layout.map((group, index) => ({
+      groupKey: hash(group), optionId: hash(index),
+      effective: { ...legacy, caption: `Texto efectivo ${index}`, aiDisclosure: index === 2,
+        placements: group ? ['facebook_feed'] : legacy.placements, platforms: group ? ['facebook'] : legacy.platforms }
+    }));
+    const groups = [...new Set(layout)].map(group => ({ groupKey: hash(group),
+      optionIds: ads.filter(ad => ad.groupKey === hash(group)).map(ad => ad.optionId),
+      budgetUnits: layout.includes(1) ? (group ? 5_000 : 5_001) : 10_001 }));
+    const spec = { ...legacy, experiment: { ads, groups } };
+    // Even exact visible counts are not evidence of per-row identities, fields or spending.
+    env.provider.state.adSetCount = groups.length;
+    env.provider.state.adCount = ads.length;
+    const payload = { spec, expectedIdentities: identities };
+    for (const step of ['prepare', 'validate']) {
+      const operationFields = { acceptPrivateDraft: true, ...(step === 'validate' ? { remoteDraftRef: prepared.ref } : {}) };
+      await assert.rejects(bound.preflight({ payload: { ...payload, operation: operation(step, spec, operationFields), media: env.media } }), hasCode('PERMISSION_REQUIRED'));
+    }
+    const authorized = { ...prepared, remoteDraftRef: prepared.ref, investmentAccepted: true, budgetConfirmation: budgetConfirmation(spec, spec.budgetMinor) };
+    for (const step of ['prepare-paid', 'activate:exact', 'resume:exact']) {
+      await assert.rejects(bound.execute({ payload: { ...payload, delivery, operation: operation(step, spec, authorized) } }), hasCode('PERMISSION_REQUIRED'));
+    }
+    await assert.rejects(bound.inspect({ payload: { ...payload, kind: 'delivery', delivery, operation: operation('activate:exact', spec, authorized) } }), hasCode('PERMISSION_REQUIRED'));
+    await assert.rejects(bound.inspect({ payload: { ...payload, kind: 'verify-link', delivery, operation: operation('prepare-paid', spec, authorized), remoteId: prepared.ref, acceptContentVerification: true } }), hasCode('PERMISSION_REQUIRED'));
+    assert.deepEqual([...env.provider.objects], objects);
+    assert.equal(env.provider.uploads.size, uploads);
+    assert.equal(env.provider.state.activationCount, 0);
+    assert.equal(env.provider.state.resumeCount, 0);
+  }
+});
+
 test('pérdida del lease tras publicar conserva efecto incierto y pausa encuentra UUID sin remoteId', async t => {
   const startedAt = Date.now(); let clockOffset = 0;
   const env = await environment(t, { now: () => startedAt + clockOffset }), control = session('connection-1', 0, env.now()), { bound } = await login(env.client, control), spec = paidSpec(env.media);

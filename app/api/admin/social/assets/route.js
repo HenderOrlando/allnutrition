@@ -5,7 +5,8 @@ export const runtime = 'nodejs';
 export async function GET(request) { try {
   await authorize(request);
   const params = new URL(request.url).searchParams;
-  if ([...params.keys()].some(key => !['state', 'limit', 'offset'].includes(key)) || ['state', 'limit', 'offset'].some(key => params.getAll(key).length > 1)) fail('Filtro de piezas no válido.');
+  const allowed = ['state', 'limit', 'offset', 'q'];
+  if ([...params.keys()].some(key => !allowed.includes(key)) || allowed.some(key => params.getAll(key).length > 1)) fail('Filtro de piezas no válido.');
   const filters = Object.fromEntries(params);
   const inventory = await listSocialAssets(await db(), filters);
   return json({ ...inventory, assets: inventory.assets.map(socialAssetClientDTO) });

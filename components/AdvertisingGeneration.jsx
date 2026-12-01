@@ -5,6 +5,7 @@ import AdvertisingAssetUpload from './AdvertisingAssetUpload';
 import styles from './AdvertisingWorkspace.module.css';
 import studio from './AdvertisingGeneration.module.css';
 import useDialog from './useDialog';
+import AdvertisingOptions from './AdvertisingOptions';
 
 const ROOT = '/api/admin/social/generation';
 const THREADS = '/api/admin/social/creative-threads';
@@ -240,19 +241,29 @@ function turnReply(turn) {
   return 'No pude preparar la pieza en este turno. Puedes revisar lo que pasó y escribir otro ajuste.';
 }
 
-export default function AdvertisingGeneration({ api, campaignId = null, campaignVersion = null, threadId = null, baseAsset = null, assets = [],
+export default function AdvertisingGeneration({ api, campaignId = null, campaignVersion = null, threadId = null, baseAsset = null,
   onThreadCreated, onUseAsset, onOpenCampaign, onRefreshContext, onSkip, onExit, contextDirty = false, onInteractionStateChange, onMutation,
-  active = true, instructions, onInstructionsChange, allowGeneration = true, allowPublishAsset, advisorStudioEntry = false, catalogRequest }) {
+  active = true, instructions, onInstructionsChange, allowGeneration = true, allowPublishAsset, advisorStudioEntry = false, catalogRequest, organicOptions = false }) {
   const skipInitialHeading = useRef(advisorStudioEntry || Boolean(catalogRequest));
   const [localPrompt, setLocalPrompt] = useState(''), prompt = instructions ?? localPrompt;
   const [format, setFormat] = useState('png'), [frames, setFrames] = useState(9), [duration, setDuration] = useState(400);
   const [thread, setThread] = useState(null), [turns, setTurns] = useState([]), [cursor, setCursor] = useState(null);
   const [focused, setFocused] = useState(null), [choice, setChoice] = useState(null), [uploadState, setUploadState] = useState(null);
+  const [libraryPage, setLibraryPage] = useState(0), [libraryRead, setLibraryRead] = useState(null);
+  useEffect(() => {
+    if (choice !== 'library' || !active) return;
+    const controller = new AbortController();
+    api(`/api/admin/social/assets?limit=20&offset=${libraryPage * 20}`, { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) setLibraryRead({ page: libraryPage, data });
+    }, cause => { if (!controller.signal.aborted) setLibraryRead({ page: libraryPage, error: cause.message }); });
+    return () => controller.abort();
+  }, [active, api, choice, libraryPage]);
   const [contextOpen, setContextOpen] = useState(null), [referenceSelection, setReferenceSelection] = useState({});
   const [busy, setBusy] = useState(false), [loading, setLoading] = useState(Boolean(threadId || campaignId)), [olderBusy, setOlderBusy] = useState(false);
   const [error, setError] = useState(''), [readError, setReadError] = useState(''), [notice, setNotice] = useState('');
   const [refresh, setRefresh] = useState(0), [briefRefresh, setBriefRefresh] = useState(0), [review, setReview] = useState(null), [availability, setAvailability] = useState(null);
   const [consent, setConsent] = useState(null), [failedPreview, setFailedPreview] = useState(null), [sources, setSources] = useState([]);
+  const [showOptions, setShowOptions] = useState(false);
   const request = useRef(null), writer = useRef(false), creation = useRef(null), creationId = useRef(null), currentThread = useRef(null), olderLoaded = useRef(false);
   const mounted = useRef(false), callbacks = useRef(null), errorRef = useRef(null), composerRef = useRef(null), studioRef = useRef(null), headingRef = useRef(null), previewHeading = useRef(null), id = useId();
   const transcriptRef = useRef(null), chatHeadingRef = useRef(null);
@@ -464,7 +475,8 @@ export default function AdvertisingGeneration({ api, campaignId = null, campaign
   }
   function refreshBrief() { setConsent(null); setBriefRefresh(value => value + 1); }
   const refreshAll = () => { setRefresh(value => value + 1); refreshBrief(); };
-  const library = assets.filter(asset => asset.state === 'ready' || editable(asset));
+  const libraryResult = libraryRead?.page === libraryPage ? libraryRead : null;
+  const library = (libraryResult?.data?.assets || []).filter(asset => asset.state === 'ready' || editable(asset));
   const pieceVariants = [...variants.values()].filter(asset => asset.id === baseId || !Object.hasOwn(referenceSelection, asset.id));
   const brief = briefMatches && !contextDirty && <BriefDetails key={briefKey} context={context} baseName={base?.name} onPreviewError={() => setFailedPreview(briefKey)}/>;
   const updateUpload = () => setRefresh(value => value + 1);
@@ -503,6 +515,10 @@ export default function AdvertisingGeneration({ api, campaignId = null, campaign
       <div><p className={styles.eyebrow}>Preparar la imagen o video</p><h2 ref={headingRef} tabIndex={-1} data-advisor-control="Estudio visual">Estudio visual</h2></div>
       {onExit && <button type="button" className="text-button" disabled={locked} onClick={onExit}>Volver a publicaciones</button>}
     </header>
+    {organicOptions && campaignId && scopeReady && <section className={styles.stack} aria-label="Ideas para publicar sin pagar">
+      <button type="button" className="button subtle" aria-expanded={showOptions} disabled={locked || contextDirty} onClick={()=>setShowOptions(value=>!value)}>{showOptions ? 'Cerrar ideas de publicación' : 'Pedir ideas para esta publicación'}</button>
+      {showOptions && <AdvertisingOptions api={api} campaignId={campaignId} version={campaignVersion} mode="organic" disabled={locked || contextDirty} ensureThread={ensureThread} onUseAsset={asset=>void attach('select',asset)}/>}
+    </section>}
     {error && <p ref={errorRef} tabIndex={-1} role="alert" className={styles.error}>{error}</p>}
     {readError && <div role="alert" className={styles.error}><p>{readError}</p><button type="button" className="button subtle" data-advisor-control={hasProgress ? 'ad-studio-progress' : undefined} onClick={refreshAll}>Volver a cargar el estudio</button></div>}
     {linked ? <div className={styles.notice}><p>Esta pieza ya tiene un borrador.</p><button type="button" className="button primary" onClick={() => onOpenCampaign?.(linked)}>Continuar borrador</button></div> : <>
@@ -522,7 +538,15 @@ export default function AdvertisingGeneration({ api, campaignId = null, campaign
               const asset = library.find(item => item.id === event.target.value);
               if (asset) void attach('attach', asset);
             }}><option value="">Selecciona una imagen o video</option>{library.map(asset => <option key={asset.id} value={asset.id}>{asset.name} · {asset.kind === 'video' ? 'Video' : 'Imagen'}{asset.state !== 'ready' ? ' · Solo para ajustar' : ''}</option>)}</select></label>}
-          {choice === 'library' && !library.length && <p className={styles.help}>Todavía no hay archivos disponibles. Puedes adjuntar uno aquí{onSkip ? ' o continuar sin imagen' : ''}.</p>}
+          {choice === 'library' && <>
+            {!libraryResult && <p role="status">Cargando archivos de esta página…</p>}
+            {libraryResult?.error && <p role="alert">{libraryResult.error}</p>}
+            {libraryResult?.data && !library.length && <p className={styles.help}>No hay archivos disponibles en esta página. Puedes adjuntar uno aquí.</p>}
+            <div className={studio.fileActions}>
+              {libraryPage > 0 && <button type="button" className="button subtle" onClick={() => setLibraryPage(value => value - 1)}>Página anterior</button>}
+              {(libraryPage + 1) * 20 < (libraryResult?.data?.total ?? 0) && <button type="button" className="button subtle" onClick={() => setLibraryPage(value => value + 1)}>Página siguiente</button>}
+            </div>
+          </>}
         </div>}
       </section>
       <div className={studio.columns}>

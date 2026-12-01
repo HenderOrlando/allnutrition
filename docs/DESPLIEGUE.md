@@ -4,6 +4,13 @@ La arquitectura usa **un servidor Linux con Docker Compose: Next.js + PostgreSQL
 
 La producción publicada es **https://allnutrition.wintimeapp.co**, en la VM privada `allnutrition-prod` (`amd64`) detrás del Nginx del host, según el apartado 5. Las imágenes `arm64` y los resultados locales de septiembre son antecedentes, no candidatos de producción. Cada actualización exige aceptación nativa del plan de impacto y verificar las identidades de las imágenes ejecutadas. Los resultados, CI y límites se registran en [VERIFICACION.md](VERIFICACION.md).
 
+## Publicidad · esquema v20
+
+- SQLite aplica v20 al abrir la base. En PostgreSQL, respalda y detén los escritores antes de `npm run db:migrate`; luego arranca web y planificador de la misma versión.
+- Un respaldo con evidencia por anuncio declara `socialVersion:2`. Se restaura la revisión, piezas referenciadas e identificadores sin reanudar publicaciones. El respaldo comercial no incluye lotes, trabajos de generación, conversaciones ni credenciales; los archivos siguen en el volumen privado.
+- La migración no habilita publicaciones. Para una prueba por API oficial, verifica medios sin IA, lectura por anuncio, segmentación, importes por grupo y facturación. Una autorización prepara en pausa; otra habilita el gasto. La API rechaza prepago o financiación cuya disponibilidad no puede comprobar. La vía asistida no prepara ni activa una selección con hipótesis mientras no pueda verificar todas sus filas; la pausa de emergencia se conserva.
+- Las comprobaciones puntuales de estado de Meta no constituyen intervalos de actividad. Si no existe evidencia histórica de actividad simultánea de campaña, grupo y anuncio, Resultados da cifras y avisos operativos, sin desbloquear recomendaciones al pasar el tiempo.
+
 ## Candidato · Centro de envíos y webhook Heka v19
 
 - SQLite migra automáticamente. En PostgreSQL, respalda, detén escritores del runtime anterior, ejecuta `npm run db:migrate` como propietario y arranca web y planificador de la misma versión. PostgreSQL no sirve web/scheduler sin v19. La migración no pide credenciales de logística, no habilita el webhook ni consulta proveedores.

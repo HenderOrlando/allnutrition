@@ -26,7 +26,7 @@ test('applicable rules retain plan order, typed evidence and five-card ceiling w
   assert.deepEqual([...result.recommendations[0].sampleIds].sort(), input.samples.map(sample => sample.campaignId).sort());
   assert.equal(result.recommendations.length <= 5, true);
   for (const recommendation of result.recommendations) {
-    assert.equal(recommendation.analysisVersion, 'social-improvements-v2');
+    assert.equal(recommendation.analysisVersion, 'social-improvements-v3');
     assert.equal(recommendation.evidenceHash, result.recommendations[0].evidenceHash);
     assert.equal(typeof recommendation.successCriterion.metric, 'string');
     assert.equal(recommendation.metricIds.every(id => [...input.measurements, ...input.samples.map(s => s.measurement)].some(m => m.id === id)), true);
@@ -77,14 +77,20 @@ test('measurement gaps suppress only dependent recommendations, not verified pla
   assert.equal(has(input, 'placement_cost_gap'), true);
 });
 
-test('paid minimum age counts complete account-calendar days across DST, not 72 elapsed hours', () => {
-  const input = improvementInput({ spec: { startAt: '2026-10-30T04:00:00.000Z', endAt: '2026-11-06T05:00:00.000Z', timeZone: 'America/New_York' } });
-  input.deliveries[0].state = 'active'; input.deliveries[0].lastConfirmedState = 'active';
-  for (const [asOf, expected] of [['2026-11-02T04:59:59.000Z', false], ['2026-11-02T05:00:00.000Z', true]]) {
+test('paid advice starts after 72 verified effective hours, independent of the DST boundary', () => {
+  const input = improvementInput({ spec: { startAt: '2026-10-30T04:00:00.000Z', endAt: '2026-11-06T05:00:00.000Z', timeZone: 'America/New_York' }, business:financialEvidence() });
+  const delivery = input.deliveries[0];
+  delivery.state = 'active'; delivery.lastConfirmedState = 'active';
+  for (const [asOf, eligible] of [['2026-11-02T03:59:59.000Z', false], ['2026-11-02T04:00:00.000Z', true]]) {
     input.asOf = asOf;
-    input.measurements = [improvementMeasurement(input.spec, input.deliveries[0], { now: asOf })];
-    assert.equal(has(input, 'weak_link_ctr'), expected, asOf);
+    Object.assign(delivery.activityIntervals[0],{to:asOf,verifiedAt:asOf});
+    input.measurements = [improvementMeasurement(input.spec, delivery, { now: asOf })];
+    assert.equal(has(input, 'weak_link_ctr'), eligible, asOf);
+    assert.equal(has(input, 'declared_return_gap'), eligible, asOf);
   }
+  const proof = delivery.activityIntervals.pop();
+  delivery.activityIntervals.push({...proof,to:'2026-11-01T04:00:00.000Z'},{...proof,from:'2026-11-01T05:00:00.000Z'});
+  assert.deepEqual(rules(input),[]);
 });
 
 test('an early confirmed activation does not age a future scheduled campaign', () => {
@@ -92,7 +98,7 @@ test('an early confirmed activation does not age a future scheduled campaign', (
   input.deliveries[0].activatedAt = '2026-10-20T05:00:00.000Z';
   input.measurements = [];
   assert.deepEqual(buildSocialMetricQueries(input.deliveries[0], input.spec, { now: CUT }), []);
-  assert.equal(has(input, 'measurement_gap'), true); assert.equal(has(input, 'weak_link_ctr'), false);
+  assert.deepEqual(rules(input), []);
 });
 
 test('fatigue requires strict frequency >3 and inclusive CTR decline <=80%, each interval >=1000 impressions', () => {

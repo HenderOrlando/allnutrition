@@ -18,6 +18,7 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
   const adAccountNumeric = String(selectedAccount).replace(/^act_/, ''), adAccountId = `act_${adAccountNumeric}`;
   const objects = new Map(), uploads = new Map(), requests = [];
   const state = { loseResponse: null, rateLimit: null, rejectAds: false, partialUploadBytes: null, processingReads: 0, tokenRevoked: false, activationCount: 0, pageToken, currency, timeZone, whatsappNumber, pageSize: 100, effectivePlacements: null, permissions: [...META_PERMISSIONS], hidePages: false, accountStatus: 1, chunkSize: 65536 };
+  Object.assign(state, { minimumBudget: 1, fundingSource: '990', fundingType: 1, prepaid: false, spendCap: '0', amountSpent: '0', measurementDenied: false });
   let counter = 1000;
   const nextId = () => String(++counter);
   const clock = () => typeof now === 'function' ? now() : now;
@@ -35,6 +36,7 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
     delete result.type;
     if (['campaign', 'adset', 'ad'].includes(object.type)) result.effective_status = effective(object);
     if (object.type === 'adset') result.budget_remaining = Object.hasOwn(object, 'budget_remaining') ? object.budget_remaining : String(object.lifetime_budget);
+    if (object.type === 'adset' && state.reportAdMetrics) result.attribution_spec = [{ event_type:'CLICK_THROUGH', window_days:7 }];
     if (object.type === 'adset') {
       const allowed = { facebook: ['feed', 'facebook_reels'], instagram: ['stream', 'reels'] };
       const platforms = object.targeting.publisher_platforms.filter(platform => Object.hasOwn(allowed, platform));
@@ -97,6 +99,8 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
     if (path === 'me/accounts') return reply({ data: state.hidePages ? [] : [project(page)] });
     if (path === pageId && method === 'GET') return state.hidePages ? invalid() : reply(project(page));
     const account = { id: adAccountId, name: 'Synthetic ad account', currency: state.currency, timezone_name: state.timeZone, account_status: state.accountStatus, user_tasks: ['ADVERTISE', 'ANALYZE', 'MANAGE', 'CREATE_CONTENT'], business: { id: businessId, name: 'Synthetic business' } };
+    Object.assign(account, { min_daily_budget: state.minimumBudget, funding_source: state.fundingSource, funding_source_details: { id: state.fundingSource, type: state.fundingType },
+      is_prepay_account: state.prepaid, spend_cap: state.spendCap, amount_spent: state.amountSpent });
     if (path === 'me/adaccounts') return reply({ data: [project(account)] });
     if (path === adAccountId && method === 'GET') return reply(project(account));
     if (path === 'search') return reply({ data: [] });
@@ -123,6 +127,15 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
       return finish({ success: true });
     }
     const [owner, edge] = path.split('/');
+    if (method === 'GET' && edge === 'insights' && objects.get(owner)?.type === 'ad') {
+      if (state.measurementDenied === true || state.measurementDenied === owner) return reply({ error: { code: 200 } }, 403);
+      const range = url.searchParams.get('time_range'), ad = objects.get(owner);
+      if (!state.reportAdMetrics || !range || effective(ad) !== 'ACTIVE') return reply({ data: [] });
+      const { since, until } = JSON.parse(range);
+      const ordinal = [...objects.values()].filter(row=>row.type==='ad' && row.campaign_id===ad.campaign_id).indexOf(ad) + 1;
+      return reply({data:[project({ad_id:ad.id,account_id:ad.account_id,account_currency:state.currency,date_start:since,date_stop:until,
+        impressions:'1200',reach:'900',spend:'1500.00',actions:[{action_type:'post_engagement',value:String(ordinal*11)}]})]});
+    }
     if (method === 'POST' && owner === pageId && edge === 'video_reels') {
       if (body.upload_phase === 'start') {
         const id = nextId(); objects.set(id, { id, type: 'video', from: { id: owner }, published: false, finished: false, permalink_url: `https://www.facebook.com/reel/${id}` });
@@ -137,7 +150,7 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
     if (method === 'POST' && owner === adAccountId && edge === 'advideos') {
       if (body.upload_phase === 'start') {
         const size = Number(body.file_size);
-        if (!Number.isSafeInteger(size) || size <= 0 || !/^social:[\da-f-]{36}:video$/.test(body.title || '')) return invalid();
+        if (!Number.isSafeInteger(size) || size <= 0 || !/^social:[\da-f-]{36}:video(?:-(?:[a-f0-9]{64}|[a-f0-9-]{36}))?$/.test(body.title || '')) return invalid();
         const id = nextId(), sessionId = nextId(), endOffset = Math.min(size, state.chunkSize);
         objects.set(id, { id, type: 'video', from: { id: adAccountId }, title: body.title, published: false, finished: false });
         uploads.set(id, { sessionId, videoId: id, offset: 0, endOffset, size, complete: false, digest: createHash('sha256') });
@@ -158,7 +171,7 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
       return finish({ success: true });
     }
     if (method === 'POST' && owner === adAccountId && edge === 'adimages') {
-      if (!file || file.key !== 'filename' || !/^social:[\da-f-]{36}:(?:change-)?image$/.test(body.name || '')) return invalid();
+      if (!file || file.key !== 'filename' || !/^social:[\da-f-]{36}:(?:change-)?image(?:-(?:[a-f0-9]{64}|[a-f0-9-]{36}))?$/.test(body.name || '')) return invalid();
       const bytes = Buffer.from(await file.value.arrayBuffer()), imageHash = createHash('md5').update(bytes).digest('hex');
       objects.set(imageHash, { id: imageHash, hash: imageHash, name: body.name, type: 'image', account_id: adAccountNumeric });
       return finish({ images: { 'derivative.jpg': { hash: imageHash, name: body.name } } });
@@ -188,7 +201,7 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
       return finish({ id });
     }
     if (method === 'POST' && owner === adAccountId && ['campaigns', 'adsets', 'adcreatives', 'ads'].includes(edge)) {
-      if (!/^social:[\da-f-]{36}:(?:campaign|adset|creative|ad|change-creative)$/.test(body.name || '') || [...objects.values()].some(object => object.name === body.name)) return invalid();
+      if (!/^social:[\da-f-]{36}:(?:campaign|adset|creative|ad|change-creative)(?:-(?:[a-f0-9]{64}|[a-f0-9-]{36}))?$/.test(body.name || '') || [...objects.values()].some(object => object.name === body.name)) return invalid();
       const id = nextId();
       if (edge === 'campaigns') {
         if (body.status !== 'PAUSED' || !['OUTCOME_ENGAGEMENT', 'OUTCOME_TRAFFIC', 'OUTCOME_AWARENESS'].includes(body.objective) || body.special_ad_categories?.length !== 0) return invalid();
@@ -196,7 +209,6 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
       } else if (edge === 'adsets') {
         const parent = objects.get(String(body.campaign_id));
         if (parent?.type !== 'campaign' || body.status !== 'PAUSED' || body.daily_budget || !Number.isSafeInteger(body.lifetime_budget) || body.lifetime_budget <= 0 || Date.parse(body.end_time) <= Date.parse(body.start_time) || body.billing_event !== 'IMPRESSIONS' || body.bid_strategy !== 'LOWEST_COST_WITHOUT_CAP' || body.promoted_object?.page_id !== pageId || !body.targeting?.publisher_platforms?.length || !body.placement_soft_opt_out) return invalid();
-        if ([...objects.values()].some(object => object.type === 'adset' && object.campaign_id === parent.id)) return invalid();
         if (body.destination_type === 'WHATSAPP' && (body.optimization_goal !== 'CONVERSATIONS' || body.promoted_object.whatsapp_phone_number !== state.whatsappNumber)) return invalid();
         objects.set(id, { ...clone(body), id, type: 'adset', account_id: adAccountNumeric, daily_budget: '0' });
       } else if (edge === 'adcreatives') {
@@ -208,7 +220,7 @@ export function createMetaPublishingProvider({ now = Date.now(), appId = '42', u
         objects.set(id, { ...clone(body), id, type: 'creative', account_id: adAccountNumeric });
       } else {
         const set = objects.get(String(body.adset_id)), creative = objects.get(String(body.creative?.creative_id));
-        if (set?.type !== 'adset' || creative?.type !== 'creative' || body.status !== 'PAUSED' || [...objects.values()].some(object => object.type === 'ad' && object.adset_id === set.id)) return invalid();
+        if (set?.type !== 'adset' || creative?.type !== 'creative' || body.status !== 'PAUSED') return invalid();
         objects.set(id, { ...clone(body), creative: { id: creative.id }, id, type: 'ad', campaign_id: set.campaign_id, account_id: adAccountNumeric });
       }
       return finish({ id });

@@ -8,7 +8,8 @@ export async function GET(request, { params }) { try {
   await authorize(request);
   const store = await db(), id = (await params).id;
   const campaign = await getSocialCampaign(store, id);
-  return json({ ...campaign, analysis: await readSocialAnalysis(store, id) });
+  const analysis = campaign.analysis?.adviceEligible != null ? campaign.analysis : await readSocialAnalysis(store, id);
+  return json({ ...campaign, analysis });
 } catch (error) { return errorResponse(error); } }
 
 export async function PATCH(request, { params }) { try {

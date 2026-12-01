@@ -32,6 +32,7 @@ export function improvementDelivery(spec, extra = {}) {
   return { id: 'fixture-delivery', campaignId: 'fixture-campaign', channel: spec.mode === 'paid' ? 'meta_ads' : spec.platforms[0],
     state: spec.mode === 'paid' ? 'completed' : 'published', lastConfirmedState: spec.mode === 'paid' ? 'completed' : 'published',
     finalizedAt: spec.endAt || END, activatedAt: spec.startAt, publishedAt: START, publicationTimeSource: 'remote_published_at',
+    ...(spec.mode === 'paid' && { activityIntervals:[{from:spec.startAt,to:spec.endAt,verifiedAt:spec.endAt,source:'meta_api',campaignActive:true,groupActive:true,adActive:true}] }),
     integrationMethod: spec.integrationMethod, remoteId: '600', remoteRefs: { campaignId: '600', adId: '601' }, ...extra };
 }
 export function improvementMeasurement(spec, delivery, { window = spec.mode === 'paid' ? 'cumulative' : 'horizon', dimension = 'aggregate', now = CUT, values = {}, rows = [], query = null, id = `measurement-${window}-${dimension}`, fetchedAt = now, complete = true } = {}) {

@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hash } from '../lib/business/commands.mjs';
 import { createMetaApiConnector, createMetaClient } from '../lib/social/meta.mjs';
-import { initialMetaPublishingStep, initialMetaControlStep } from '../lib/social/meta-publishing.mjs';
+import { initialMetaPublishingStep, initialMetaControlStep, metaExperimentStepOption } from '../lib/social/meta-publishing.mjs';
 import { createMetaPublishingProvider } from './social-meta-provider.mjs';
 
 const NOW = Date.parse('2026-11-02T13:00:00Z');
 const identities = { userId: '100', businessId: '500', pageId: '200', instagramId: '300', adAccountId: 'act_400' };
-async function fixture(t, { mode = 'paid', channel = 'meta_ads', kind = 'image', objective = 'traffic', currency = 'COP', provider = null, imageMarker = 1 } = {}) {
+async function fixture(t, { mode = 'paid', channel = 'meta_ads', kind = 'image', objective = 'traffic', currency = 'COP', provider = null, imageMarker = 1, experimentGroups = 0 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'meta-publishing-'));
   const bytes = kind === 'image' ? Buffer.from([255,216,255,224,0,16,74,70,73,70,0,imageMarker,255,217]) : Buffer.alloc(150000, 0x5a);
   const path = join(root, kind === 'image' ? 'derivative.jpg' : 'derivative.mp4');
@@ -27,33 +27,54 @@ async function fixture(t, { mode = 'paid', channel = 'meta_ads', kind = 'image',
   const positions = platforms.map(platform => `${platform}_${kind === 'video' ? 'reels' : 'feed'}`);
   const targeting = { geo_locations: { countries: ['CO'], location_types: ['home', 'recent'] }, age_min: 18, age_max: 65, publisher_platforms: platforms, facebook_positions: [kind === 'video' ? 'facebook_reels' : 'feed'], instagram_positions: [kind === 'video' ? 'reels' : 'stream'], targeting_automation: { advantage_audience: 0 } };
   const spec = { name: 'Synthetic campaign', integrationMethod: 'api', connectionId: connection.id, assetId: media.assetId, assetHash: media.sha256, identities, mode, objective, platforms, caption: 'Pieza suministrada por el usuario', headline: 'Consultar producto', destinationUrl: 'https://nutrition.example.test/products', whatsappNumber: '+573001234567', whatsappGreeting: 'Hola, gracias por consultar este producto.', audience: { countries: ['CO'], regions: [], cities: [], interests: [], ageMin: 18, ageMax: 65, genders: [] }, placements: positions, budgetMinor: currency === 'COP' ? 5000000 : 5000, currency, publishAt: null, startAt: new Date(NOW + 300000).toISOString(), endAt: new Date(NOW + 86400000).toISOString(), observationDays: 7, targetCostMinor: null, aiDisclosure: false, timeZone: 'America/Bogota', targeting };
+  if (experimentGroups) {
+    spec.assetType = media.kind;
+    spec.endAt = new Date(Date.parse(spec.startAt) + 3 * 86400000).toISOString();
+    spec.budgetMinor = 1_000_100;
+    const targetings = experimentGroups === 1 ? [targeting] : [targeting, { ...targeting, age_min: 25 }];
+    const keys = targetings.map(value => hash(value)).sort();
+    const ads = Array.from({ length: 3 }, (_, index) => {
+      const effectiveTargeting = targetings[index % targetings.length];
+      return { optionId: hash(`variant-${index}`), groupKey: hash(effectiveTargeting), effective: {
+        assetId: media.assetId, assetHash: media.sha256, assetType: media.kind, headline: `Pieza ${index + 1}`, caption: `Texto variante ${index + 1}`,
+        audience: { ...spec.audience, ageMin: effectiveTargeting.age_min }, platforms, placements: positions, targeting: effectiveTargeting, aiDisclosure: false
+      } };
+    });
+    spec.experiment = { ads, groups: keys.map((groupKey, index) => ({
+      groupKey, budgetUnits: experimentGroups === 1 ? 10001 : 5001 - index, optionIds: ads.filter(ad => ad.groupKey === groupKey).map(ad => ad.optionId)
+    })) };
+  }
   const operation = { id: randomUUID(), deliveryId: randomUUID(), channel, state: 'prepared', specHash: hash(spec), remoteRefs: {}, progress: {}, step: initialMetaPublishingStep({ spec, kind, channel }) };
   const receipts = [];
+  const mediaByAsset = new Map([[media.assetId, media]]);
   const beforeSend = async receipt => { assert.match(receipt.payloadHash, /^[a-f\d]{64}$/); receipts.push(receipt); };
   async function turn() {
     const before = provider.requests.filter(request => request.method === 'POST').length;
     const fences = receipts.length;
-    const result = await connector.executeStep({ operation, spec, media, beforeSend });
+    const option = metaExperimentStepOption(spec, operation.step);
+    const result = await connector.executeStep({ operation, spec, media: option ? mediaByAsset.get(option.effective.assetId) : media, beforeSend });
     const posts = provider.requests.filter(request => request.method === 'POST').length - before;
     assert.ok(posts <= 1, 'one effect per durable turn'); assert.equal(receipts.length - fences, posts, 'each POST is fenced');
     operation.remoteRefs = { ...operation.remoteRefs, ...(result.remoteRefs || {}) };
     operation.progress = { ...(result.progress || {}) };
+    if (experimentGroups && result.evidence.everActivated) operation.everActivated = true;
     if (result.nextStep) operation.step = result.nextStep;
     return result;
   }
   async function prepare() {
-    for (let turnCount = 0; turnCount < 20; turnCount++) { const result = await turn(); if (result.state === 'ready' || result.state === 'published') return result; }
+    for (let turnCount = 0; turnCount < 35; turnCount++) { const result = await turn(); if (result.state === 'ready' || result.state === 'published') return result; }
     assert.fail('protocol did not finish within its finite stage count');
   }
   async function control(action) {
     const requestId = randomUUID(); operation.step = initialMetaControlStep(action, requestId); operation.controlId = requestId; operation.progress = {}; operation.investmentAccepted = true;
     operation.preparedRefs = Object.fromEntries(['campaignId', 'adSetId', 'creativeId', 'adId', 'imageHash', 'videoId'].filter(key => operation.remoteRefs[key]).map(key => [key, operation.remoteRefs[key]]));
     const inspected = await connector.inspectDelivery({ delivery: { ...operation, id: operation.deliveryId, everActivated: true }, spec });
+    if (experimentGroups) operation.preparedRefs = inspected.preparedRefs;
     operation.budgetConfirmation = { remainingMinor: inspected.evidence.budget?.remainingMinor, originalBudgetMinor: spec.budgetMinor, currency: spec.currency, startAt: spec.startAt, endAt: spec.endAt };
-    for (let turnCount = 0; turnCount < 6; turnCount++) { const result = await turn(); if (result.operationComplete !== false) return result; }
+    for (let turnCount = 0; turnCount < 8; turnCount++) { const result = await turn(); if (result.operationComplete !== false) return result; }
     assert.fail('control did not finish');
   }
-  return { provider, connector, runtime, media, spec, operation, receipts, beforeSend, turn, prepare, control };
+  return { provider, connector, runtime, media, mediaByAsset, spec, operation, receipts, beforeSend, turn, prepare, control };
 }
 
 test('paid image COP: one paused campaign/set/ad, exact lifetime units; two independent pause/resume cycles', async t => {
@@ -72,6 +93,139 @@ test('paid image COP: one paused campaign/set/ad, exact lifetime units; two inde
   for (let index = 0; index < 2; index++) { assert.equal((await f.control('pause')).state, 'paused'); assert.equal((await f.control('resume')).state, 'scheduled'); }
   assert.equal(f.provider.state.activationCount, 3);
   assert.equal(f.provider.objects.get(f.operation.remoteRefs.adSetId).lifetime_budget, 50000);
+});
+
+for (const experimentGroups of [1, 2]) test(`API experiment uses one paused campaign and ${experimentGroups} exact-budget groups for all three ads`, async t => {
+  const f = await fixture(t, { experimentGroups });
+  f.provider.state.pageSize = 2;
+  const ready = await f.prepare(), { campaignId, experiment } = ready.remoteRefs;
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.evidence.specVerified, true);
+  assert.match(ready.preparedRefs.selectionHash, /^[a-f0-9]{64}$/);
+  assert.equal(ready.evidence.budget.remainingMinor, 1_000_100);
+  assert.equal(f.provider.state.activationCount, 0);
+  assert.equal([...f.provider.objects.values()].filter(resource => resource.type === 'campaign').length, 1);
+  assert.deepEqual(Object.values(experiment.groups).map(id => f.provider.objects.get(id).lifetime_budget), experimentGroups === 1 ? [10001] : [5001, 5000]);
+  assert.equal([...f.provider.objects.values()].filter(resource => resource.type === 'image').length, 1, 'the approved common image is reused');
+  const adIds = f.spec.experiment.ads.map(option => {
+    const child = experiment.ads[option.optionId], ad = f.provider.objects.get(child.adId), creative = f.provider.objects.get(child.creativeId);
+    assert.equal(ad.campaign_id, campaignId);
+    assert.equal(ad.adset_id, experiment.groups[option.groupKey]);
+    assert.equal(ad.status, 'PAUSED');
+    assert.equal(creative.object_story_spec.link_data.message, option.effective.caption);
+    assert.equal(creative.object_story_spec.link_data.name, option.effective.headline);
+    return child.adId;
+  });
+  assert.equal(new Set(adIds).size, 3);
+  assert.deepEqual(f.provider.requests.filter(request => request.path.endsWith('/insights')).map(request => request.path), adIds.map(id => `${id}/insights`));
+  assert.equal((await f.control('activate')).state, 'scheduled');
+  assert.deepEqual(f.provider.requests.filter(request => request.body.status === 'ACTIVE').map(request => request.path), [...adIds, ...Object.values(experiment.groups), campaignId]);
+  assert.equal(await f.control('pause').then(result => result.state), 'paused');
+  assert.equal(await f.control('resume').then(result => result.state), 'scheduled');
+});
+
+test('API experiment attaches each approved piece, including a secondary resumable video', async t => {
+  const f = await fixture(t, { experimentGroups: 1 }), { media } = await fixture(t, { kind: 'video' });
+  const variant = f.spec.experiment.ads[1];
+  Object.assign(variant.effective, { assetId: media.assetId, assetType: media.kind, assetHash: media.sha256 });
+  f.mediaByAsset.set(media.assetId, media);
+  f.operation.specHash = hash(f.spec);
+  const ready = await f.prepare(), { ads } = ready.remoteRefs.experiment;
+  const child = ads[variant.optionId], creative = f.provider.objects.get(child.creativeId);
+  assert.equal(f.provider.uploads.get(child.videoId)?.sha256, media.sha256);
+  assert.equal(creative.object_story_spec.video_data.video_id, child.videoId);
+  assert.equal(creative.object_story_spec.video_data.message, variant.effective.caption);
+  for (const option of f.spec.experiment.ads.filter(option => option !== variant)) {
+    assert.ok(ads[option.optionId].imageHash);
+    assert.equal(ads[option.optionId].videoId, undefined);
+  }
+});
+
+test('official experiment checks permission, minimum group budget and funding rather than reducing the selection or increasing spend', async t => {
+  const f = await fixture(t, { experimentGroups: 2 });
+  f.provider.state.minimumBudget = 5001;
+  await assert.rejects(f.turn, { experimentReason: 'groupBudget' });
+  assert.equal(f.provider.requests.filter(request => request.method === 'POST').length, 0);
+  f.provider.state.minimumBudget = 1;
+  f.spec.experiment.ads[1].effective.aiDisclosure = true;
+  f.operation.specHash = hash(f.spec);
+  await assert.rejects(f.turn, { experimentReason: 'aiDisclosure' });
+  assert.equal(f.provider.requests.filter(request => request.method === 'POST').length, 0);
+  f.spec.experiment.ads[1].effective.aiDisclosure = false;
+  f.operation.specHash = hash(f.spec);
+  f.provider.state.measurementDenied = true;
+  await assert.rejects(f.prepare, { experimentReason: 'measurements' });
+  assert.equal(f.provider.state.activationCount, 0);
+  f.provider.state.measurementDenied = false;
+  await f.prepare();
+  f.provider.state.prepaid = true;
+  await assert.rejects(() => f.control('activate'), { experimentReason: 'funding' });
+  assert.equal(f.provider.requests.filter(request => request.body.status === 'ACTIVE').length, 0);
+  f.provider.state.prepaid = false;
+  f.provider.state.spendCap = '10001'; f.provider.state.amountSpent = '1';
+  await assert.rejects(() => f.control('activate'), { experimentReason: 'funding' });
+  assert.equal(f.provider.requests.filter(request => request.body.status === 'ACTIVE').length, 0);
+});
+
+test('exact experiment proof rejects missing/foreign children and content divergence; emergency pause still works', async t => {
+  const f = await fixture(t, { experimentGroups: 2 }), ready = await f.prepare();
+  const { campaignId, experiment } = ready.remoteRefs;
+  const { adId, creativeId } = Object.values(experiment.ads)[1];
+  const ad = f.provider.objects.get(adId);
+  const inspect = () => f.connector.inspectDelivery({ delivery: f.operation, spec: f.spec });
+  f.provider.objects.delete(adId);
+  await assert.rejects(inspect, { errorCode: 'SPEC_MISMATCH' });
+  f.provider.objects.set(adId, ad);
+  f.provider.objects.set('777', { ...ad, id: '777' });
+  await assert.rejects(inspect, { errorCode: 'SPEC_MISMATCH' });
+  f.provider.objects.delete('777');
+  const set = f.provider.objects.get(ad.adset_id);
+  set.targeting.excluded_custom_audiences = [{ id: '42' }];
+  await assert.rejects(inspect, { errorCode: 'SPEC_MISMATCH' });
+  delete set.targeting.excluded_custom_audiences;
+  assert.equal((await f.control('activate')).state, 'scheduled');
+  ad.status = 'PAUSED';
+  await assert.rejects(inspect, { errorCode: 'SPEC_MISMATCH' });
+  f.provider.objects.get(creativeId).object_story_spec.link_data.message = 'Texto ajeno';
+  await assert.rejects(inspect, { errorCode: 'SPEC_MISMATCH' });
+  const requestId = randomUUID(), operation = { ...f.operation, step: initialMetaControlStep('pause', requestId), controlId: requestId };
+  assert.equal((await f.connector.executeStep({ operation, spec: f.spec, beforeSend: f.beforeSend })).state, 'paused');
+  assert.equal(f.provider.objects.get(campaignId).status, 'PAUSED');
+});
+
+test('experiment reconciliation recovers the same created ad and never replays an uncertain activation', async t => {
+  const f = await fixture(t, { experimentGroups: 1 });
+  while (f.operation.step !== 'experiment_ad:1') await f.turn();
+  f.provider.state.loseResponse = { path: 'act_400/ads', times: 1 };
+  await assert.rejects(f.turn, error => error.uncertain);
+  const read = () => f.connector.inspectDelivery({ delivery: f.operation, operation: { ...f.operation, state: 'uncertain' }, spec: f.spec });
+  const recovered = await read();
+  assert.equal(recovered.nextStep, 'experiment_image:2');
+  assert.equal(f.provider.requests.filter(request => request.method === 'POST' && request.path === 'act_400/ads').length, 2);
+  Object.assign(f.operation, { remoteRefs: recovered.remoteRefs, step: recovered.nextStep });
+  const ready = await f.prepare(), first = Object.values(ready.remoteRefs.experiment.ads)[0];
+  f.provider.state.loseResponse = { path: first.adId, times: 1 };
+  await assert.rejects(() => f.control('activate'), error => error.uncertain);
+  const checkpoint = await read();
+  assert.equal(checkpoint.progress.experimentControlIndex, 1);
+  assert.equal(f.provider.objects.get(ready.remoteRefs.campaignId).status, 'PAUSED');
+  assert.equal(f.provider.requests.filter(request => request.method === 'POST' && request.path === first.adId).length, 1);
+  f.operation.progress = checkpoint.progress;
+  while (f.operation.progress.experimentControlIndex < 4) await f.turn();
+  f.provider.objects.get(first.adId).status = 'PAUSED';
+  await assert.rejects(f.turn, { errorCode: 'SPEC_MISMATCH' });
+  assert.equal(f.provider.state.activationCount, 0);
+  f.provider.objects.get(first.adId).status = 'ACTIVE';
+  f.provider.state.spendCap = '1';
+  await assert.rejects(f.turn, { experimentReason: 'funding' });
+  assert.equal(f.provider.state.activationCount, 0);
+  f.provider.state.spendCap = '0';
+  const campaignId = ready.remoteRefs.campaignId;
+  f.provider.state.loseResponse = { path: campaignId, times: 1 };
+  await assert.rejects(f.turn, error => error.uncertain);
+  assert.equal((await read()).state, 'scheduled');
+  assert.equal(f.provider.state.activationCount, 1);
+  assert.equal(f.provider.requests.filter(request => request.method === 'POST' && request.path === campaignId).length, 1);
 });
 
 test('limited spend never authorizes an unapproved placement and remote exceptions block activation', async t => {

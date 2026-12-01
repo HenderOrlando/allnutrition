@@ -13,6 +13,7 @@ import { runBusinessJobs } from '../lib/business/jobs.mjs';
 import { saveResource, getBusinessSettings, saveBusinessSettings } from '../lib/business/settings.mjs';
 import { saveCredentials } from '../lib/social/credentials.mjs';
 import { BrowserControlError } from '../lib/social/browser-client.mjs';
+import { BROWSER_EXPERIMENT_UNSUPPORTED_MESSAGE } from '../lib/social/meta-ui.mjs';
 import { socialConnection, socialTestEnv } from './social-contract.mjs';
 import { socialConnectionAction, previewSocialConnectionDeletion } from '../lib/business/social-connections.mjs';
 import { getSocialConnection, listSocialConnections } from '../lib/business/social.mjs';
@@ -378,6 +379,59 @@ const cases = [
     assert.equal((await get(store, 'social_operations', activation.id)).state, 'sent');
     await f.turn({ now: f.at(301000) });
     assert.equal((await get(store, 'social_deliveries', delivery.id)).state, 'paused'); assert.equal(f.remote.activations, 1); assert.equal(f.remote.pauses, 1);
+  }],
+  ['una selección con hipótesis falla antes de abrir el navegador y conserva la pausa de emergencia', async (store, t) => {
+    const f = await setup(store, t, { mode: 'paid' });
+    const optionId = hash('opción elegida'), groupKey = hash('grupo elegido');
+    f.spec.experiment = { ads: [{ optionId, groupKey, effective: { assetId: f.assetId, assetHash: f.assetHash, assetType: 'image', caption: 'Otro texto' } }],
+      groups: [{ groupKey, optionIds: [optionId], budgetUnits: 50_000 }] };
+    await f.refreshSpec();
+    const object = await f.seedPaid();
+    await f.patch('social_campaigns', f.campaignId, { preflight: { remoteDraftRef: object.id, specHash: hash(f.spec) } });
+    const prepare = await f.operation(f.firstDelivery, 'prepare-paid', { remoteDraftRef: object.id });
+    const open = f.remote.client.open;
+    let opens = 0;
+    f.remote.client.open = options => { opens++; return open(options); };
+
+    assert.equal((await f.turn()).errorCode, 'PERMISSION_REQUIRED');
+    const blocked = await get(store, 'social_operations', prepare.id);
+    assert.equal(blocked.state, 'failed');
+    assert.equal(blocked.sentAt, undefined);
+    assert.equal(blocked.lastError.message, BROWSER_EXPERIMENT_UNSUPPORTED_MESSAGE);
+    assert.equal((await get(store, 'social_deliveries', f.firstDelivery.id)).state, 'blocked');
+    assert.equal(object.state, 'ready');
+
+    const active = await f.seedPaid('active');
+    const activation = await f.control('activate', { sentAt: f.now() });
+    await store.db.run(`UPDATE ${store.t('social_operations')} SET state='sent' WHERE id=?`, [activation.id]);
+    assert.equal((await f.turn()).errorCode, 'OPERATION_UNCERTAIN');
+    const unresolved = await get(store, 'social_operations', activation.id);
+    assert.equal(unresolved.state, 'uncertain');
+    assert.equal(unresolved.nextAttemptAt, null);
+    assert.match(unresolved.lastError.action, /mismo objeto/);
+    assert.equal(opens, 0);
+    assert.equal(f.remote.writes, 0);
+
+    const pause = await f.control('pause');
+    assert.equal((await f.turn()).errorCode, null);
+    assert.equal((await get(store, 'social_operations', pause.id)).state, 'confirmed');
+    assert.equal((await get(store, 'social_deliveries', f.firstDelivery.id)).lastConfirmedState, 'paused');
+    assert.equal(active.state, 'paused');
+    assert.equal(f.remote.pauses, 1);
+    assert.equal(f.remote.activations, 0);
+  }],
+  ['la preparación privada no puede usar una spec parcial antigua tras elegir anuncios', async (store, t) => {
+    const f = await setup(store, t, { mode: 'paid', withDelivery: false });
+    await f.patch('social_campaigns', f.campaignId, { experiment: { ads: [{ title: 'Opción elegida' }] } });
+    const prepare = await f.operation(null, 'prepare');
+    f.remote.client.open = () => assert.fail('El bloqueo debe ocurrir antes de abrir el navegador');
+    assert.equal((await f.turn()).errorCode, 'PERMISSION_REQUIRED');
+    const failed = await get(store, 'social_operations', prepare.id);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.sentAt, undefined);
+    assert.equal(failed.lastError.message, BROWSER_EXPERIMENT_UNSUPPORTED_MESSAGE);
+    assert.equal(f.remote.drafts, 0);
+    assert.equal((await get(store, 'social_campaigns', f.campaignId)).preflight, undefined);
   }],
   ['preflight parcial, búsqueda, validación y adopción usan un solo draft y medio durable', async (store, t) => {
     const f = await setup(store, t, { mode: 'paid', withDelivery: false });

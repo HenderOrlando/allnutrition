@@ -153,6 +153,7 @@ function Detail({ api, view, revision, onChange, onBack, onOpenLocal }) {
     <ReadFeedback read={read} label="lectura guardada"/>
     {item && <div hidden={!read.data}><div className={styles.stack}>
       <section className={`${styles.card} ${styles.stack}`} aria-label="Datos guardados de Meta">
+        <p className={styles.help}><strong>Solo consulta.</strong> Configuración y cifras de una lectura guardada de Meta.</p>
         <p><strong>Cuenta de origen:</strong> {item.accountName ? `${item.accountName} · ` : ''}{item.ownerId}</p>
         <p><strong>Conexión:</strong> {item.connectionName || item.connectionId}</p>
         <p><strong>Estado según Meta:</strong> {status(item.object?.configuration)}</p>

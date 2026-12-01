@@ -1,5 +1,13 @@
 # Cambios — administración v3 y antecedentes
 
+## Publicidad · campañas con hipótesis · esquema v20
+
+- Entradas separadas para pauta y para publicar sin pagar. Lectura local con procedencia, biblioteca paginada, plazos de 24 horas y simulación que no certifica permisos de Meta.
+- Previsualización y lotes privados de opciones con consentimiento explícito. Una respuesta incierta no reenvía la solicitud. La selección efectiva separa la pieza generada de la que se quiere usar y vincula cada pregunta a una referencia o meta.
+- La API oficial prepara una campaña pausada con todos los anuncios elegidos. Reparte un único presupuesto entre grupos, verifica el conjunto y exige otra confirmación para activar. La vía asistida bloquea la selección si no puede comprobarla completa.
+- Resultados separa cifras por anuncio, totales sumables y ventas vinculadas. Sin 72 horas efectivas verificables por anuncio no se ofrecen cambios de rendimiento: los estados puntuales de Meta no prueban continuidad.
+- El respaldo conserva la revisión y distingue evidencia de anuncio y campaña. No desplegado.
+
 ## Heka · webhook opcional · esquema v19
 
 - El webhook queda inactivo hasta guardar el secreto vigente, cifrado, en **Configuración → Proveedores de envíos → Heka · API oficial → Webhook de Heka**. Guardarlo o retirarlo no modifica el destino en Heka ni afecta FN Studio. El sondeo habitual solo pasa a conciliación logística diaria tras verificar un evento de guía real contra la API oficial.

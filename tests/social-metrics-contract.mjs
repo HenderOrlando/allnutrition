@@ -54,6 +54,46 @@ async function setup(store, t, { mode = 'paid', channel = 'meta_ads' } = {}) {
 }
 
 const cases = [
+  ['un ciclo multianuncio reanuda por opción y rechaza una captura del grupo equivocado', async (store, t) => {
+    const f = await setup(store, t), options = ['900','904'].map((remoteAdId,index) => ({
+      optionId:randomUUID(), groupKey:`group${index}`, remoteAdId, remoteGroupId:index ? '903' : '901', effective:{assetType:'image'}
+    }));
+    const spec = { ...f.spec, experiment:{ads:options} };
+    await store.db.run(`UPDATE ${store.t('social_revisions')} SET spec_hash=?,data=? WHERE campaign_id=?`, [hash(spec), JSON.stringify({spec}), f.campaignId]);
+    for (const option of options) await insertRow(store, 'social_delivery_ads', { delivery_id:f.deliveryId, option_id:option.optionId, asset_id:f.assetId,
+      group_key:option.groupKey, remote_ad_id:option.remoteAdId, remote_group_id:option.remoteGroupId, state:'active', ...editable({}) });
+    const visited = [];
+    let foreignGroup = true;
+    const connector = { fetchMeasurements: async args => {
+      const { adId, adSetId, campaignId } = args.delivery.remoteRefs;
+      visited.push([adId,adSetId,campaignId]);
+      const response = await f.api.fetchMeasurements({ ...args, delivery:{ ...args.delivery, remoteRefs:{ campaignId:'902',adSetId:'901',adId:'900' } } });
+      for (const row of response.snapshots) {
+        row.entity.id = adId;
+        row.evidence.adSetId = adId === '904' && foreignGroup ? '999' : adSetId;
+      }
+      return response;
+    } };
+    assert.equal((await f.read({connector})).processed,1);
+    f.at = '2026-11-03T02:00:01.000Z';
+    assert.equal((await f.read({connector})).errorCode,'ACCOUNT_MISMATCH');
+    const stored = await store.db.all(`SELECT * FROM ${store.t('social_measurements')} WHERE delivery_id=?`, [f.deliveryId]);
+    assert.deepEqual(stored.map(row=>row.option_id),[options[0].optionId]);
+    assert.deepEqual(visited,[['900','901','902'],['904','903','902']]);
+    assert.equal((await f.delivery()).metricSync.cycle.index,1);
+    assert.deepEqual((await f.results()).measurements,[]);
+    foreignGroup = false;
+    await store.db.run(`UPDATE ${store.t('social_connections')} SET state='connected',version=version+1 WHERE id=?`, [f.connectionId]);
+    f.at = '2026-11-03T03:00:01.000Z';
+    assert.equal((await f.read({connector})).processed,1);
+    assert.equal((await f.read({connector})).processed,1);
+    const rows = await store.db.all(`SELECT option_id,data FROM ${store.t('social_measurements')} WHERE delivery_id=?`,[f.deliveryId]);
+    const captures = rows.map(row=>({...JSON.parse(row.data),optionId:row.option_id}));
+    const second = captures.find(row => row.optionId === options[1].optionId);
+    assert.equal(second?.remoteAdId,'904'); assert.equal(second?.remoteGroupId,'903'); assert.equal(second?.remoteCampaignId,'902');
+    assert(captures.some(row=>row.optionId===options[0].optionId && row.periodEnd===second.periodEnd));
+    assert.equal((await f.delivery()).metricSync.cycle,null);
+  }],
   ['la ventana orgánica usa publicación verificada, agenda o solicitud, nunca aprobación editorial', async () => {
     const approvedAt = '2026-10-31T05:00:00.000Z', publishAt = '2026-11-02T05:00:00.000Z';
     const legacy = { approvedAt }, requested = { ...legacy, createdAt: START }, organic = { mode: 'organic' }, scheduled = { ...organic, publishAt };

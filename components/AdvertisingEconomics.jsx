@@ -228,6 +228,7 @@ export function CommercialSummary({ business, linked = true, error, onRetry, pre
 
 export function EconomicRecommendation({ recommendation, business, measurementsAvailable, unpublished, spec, linked = true, linkError }) {
   const id = useId();
+  if (!unpublished && (spec?.mode === 'paid' || !linked) && !recommendation) return null;
   const businessGap = business && (!business.orders.length || business.knownContribution?.complete !== true);
   let tip;
   if (unpublished) tip = 'Confirma el indicador principal del objetivo antes de publicar. El borrador aún no tiene una entrega de la que se pueda obtener evidencia.';
@@ -288,7 +289,5 @@ export function MetaCampaignEconomics({ api, item }) {
       {history && <p className={styles.warning}>Histórico guardado. No acredita acceso vigente a Meta.</p>}
     </>}/>
     <CommercialSummary business={business} linked={Boolean(localId)} error={current?.businessError} onRetry={retry}/>
-    <EconomicRecommendation linked={Boolean(localId)} spec={spec} business={business} linkError={current?.businessError}
-      measurementsAvailable={readings.some(reading => !reading.history && !reading.partial && reading.metrics.some(([key, value]) => key !== 'spend' && value?.value != null))}/>
   </div>;
 }

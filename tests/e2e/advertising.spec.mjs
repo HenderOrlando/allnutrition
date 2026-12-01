@@ -55,7 +55,7 @@ async function advertisingFixture(page, info) {
     const { analysis: _analysis, ...detail } = await get(`${ROOT}/campaigns/${id}`);
     return detail;
   };
-  return { marker, get, post, asset, campaign };
+  return { marker, get, post, asset, campaign, headers };
 }
 
 async function expectView(page, values) {
@@ -108,9 +108,7 @@ async function closeAsset(page) {
 }
 
 async function beginDraft(page, mode = 'organic') {
-  await page.getByRole('button', { name: 'Crear publicación o campaña', exact: true }).click();
-  await page.getByRole('button', { name: 'Definir primero, sin imagen aún', exact: true }).click();
-  await page.getByRole('button', { name: mode === 'paid' ? 'Anuncio pagado' : 'Publicación sin inversión', exact: true }).click();
+  await page.getByRole('button', { name: mode === 'paid' ? 'Crear campaña con presupuesto' : 'Publicar sin pagar', exact: true }).click();
 }
 
 async function chooseOptions(page, triggerName, title, names) {
@@ -131,14 +129,235 @@ async function captureAdvertisingSurface(page, info, name) {
   }
 }
 
+test('publicidad con hipótesis: guardar, retomar y previsualizar 21 opciones sin autorizar cargos', async ({ page }, info) => {
+  const f = await advertisingFixture(page, info);
+  const name = `${f.marker} hipótesis`;
+  await navigate(page, 'Publicidad');
+  await beginDraft(page, 'paid');
+  await page.locator('input[name="name"]').fill(name);
+  const posting = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === `${ROOT}/campaigns`);
+  await page.getByRole('button', { name:'Guardar y salir', exact:true }).click();
+  const response = await posting;
+  expect(response.ok(), await response.text()).toBe(true);
+  const saved = await response.json();
+  await card(page, name).getByRole('button', { name:'Continuar', exact:true }).click();
+  const steps = page.getByRole('navigation', { name:'Pasos de preparación' });
+  await expect(steps.getByRole('button')).toHaveCount(5);
+  const traffic = observeWrites(page);
+  try {
+    await steps.getByRole('button', {name:'2. Qué quieres probar',exact:true}).click();
+    await expect(page.getByRole('heading', {name:'Qué quieres probar',exact:true})).toBeFocused();
+    const count = page.getByLabel('¿Cuántas opciones quieres ver?');
+    await expect(count).toHaveValue('3');
+    await count.selectOption('21');
+    const preview = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === `${ROOT}/campaigns/${saved.id}/options` && new URL(response.url()).searchParams.get('count') === '21');
+    await page.getByRole('button', {name:'Revisar opciones y costo',exact:true}).click();
+    expect((await (await preview).json()).options).toHaveLength(21);
+    await expect(page.getByText(/Se crearán 21 imágenes nuevas/)).toBeVisible();
+    await expect(page.getByRole('button',{name:'Pedir 21 imágenes',exact:true})).toBeDisabled();
+    await captureAdvertisingSurface(page,info,'publicidad-hipotesis-previsualizacion');
+    await page.reload();
+    await expect(page.locator('input[name="name"]')).toHaveValue(name);
+    await page.goBack();
+    await beginDraft(page, 'organic');
+    await expect(page.locator('input[name="mode"][value="organic"]')).toBeChecked();
+    await selectWorkspace(page,'Vistas de publicidad','Biblioteca');
+    await expect(page.getByRole('heading',{name:'Biblioteca privada',exact:true})).toBeVisible();
+    expect(traffic.writes).toEqual([]);
+    expect(await f.get(`${ROOT}/campaigns/${saved.id}/options?latest=1`)).toBeNull();
+  } finally { traffic.stop(); }
+});
+
+test('publicidad con hipótesis: usar archivo propio, guardar el contraste y simular sin publicar', async ({ page }, info) => {
+  test.setTimeout(180000);
+  const f = await advertisingFixture(page,info), name = `${f.marker} contraste`;
+  const filename = `${f.marker} foto propia`, bytes = await sharp({create:{width:480,height:480,channels:3,background:'#293b64'}}).png().toBuffer();
+  const media = await f.post(`${ROOT}/assets`,{name:filename,contentType:'image/png',expectedBytes:bytes.length});
+  const upload = await page.request.put(`${ROOT}/assets/${media.id}/content`,{headers:{...f.headers,'content-type':'image/png','x-asset-version':String(media.version),'x-request-id':randomUUID()},data:bytes});
+  expect(upload.status(),await upload.text()).toBe(202);
+  await expect.poll(async()=> (await f.asset(media.id)).state,{timeout:120000}).toBe('ready');
+  const env = testDatabaseEnv();
+  if (!['localhost','127.0.0.1','db'].includes(new URL(env.DATABASE_URL).hostname)) throw new Error('Usa únicamente PostgreSQL local descartable.');
+  const store = new Store(await openPostgres(databaseConfig(env)));
+  const connectionId = randomUUID();
+  try {
+    if ((await store.db.get('SELECT current_database() AS name')).name !== 'allnutrition_test') throw new Error('No es allnutrition_test.');
+    const at = new Date().toISOString();
+    await insertRow(store,'social_connections',{id:connectionId, provider:'meta',integration_method:'api',state:'connected',version:1,created_at:at,updated_at:at,
+      data:JSON.stringify({name:'Cuenta de simulación sin credenciales',currency:'COP',timeZone:'America/Bogota',capabilities:{adsPublish:false},
+        identities:{userId:'100',businessId:'500',pageId:'200',adAccountId:'act_400'}})});
+  } finally { await store.close(); }
+  const draft = await f.post(`${ROOT}/campaigns`,{name,mode:'paid',objective:'engagement',connectionId,assetId:media.id,caption:'Conoce el catálogo',durationDays:1,
+    startAt:new Date(Date.now()+86400000).toISOString(),budgetMinor:1_000_000,aiDisclosure:false,platforms:['facebook'],placements:['facebook_feed'],marketCountries:['CO'],audience:{countries:['CO']}});
+  await page.goto(`/admin?section=advertising&tab=campaigns&record=${draft.id}`);
+  const steps = page.getByRole('navigation',{name:'Pasos de preparación'});
+  await steps.getByRole('button',{name:'3. Elegir anuncios',exact:true}).click();
+  await page.getByRole('button',{name:'Elegir anuncios manualmente',exact:true}).click();
+  await page.getByLabel('Cambio principal de la selección manual').selectOption('combination');
+  await page.getByRole('button',{name:'Añadir anuncio manual',exact:true}).click();
+  const form = page.getByRole('region',{name:'Anuncios con archivos propios'});
+  const pick = form.getByRole('button',{name:'Elegir otro archivo',exact:true}).last();
+  await pick.click();
+  const dialog = page.getByRole('dialog',{name:'Elegir un archivo propio'});
+  await expect(dialog.getByRole('heading')).toBeFocused();
+  await dialog.getByRole('searchbox').fill(filename);
+  await dialog.getByRole('button',{name:'Buscar',exact:true}).click();
+  await dialog.getByRole('button',{name:filename,exact:true}).click();
+  await expect(pick).toBeFocused();
+  await form.getByLabel('Texto del anuncio', {exact:true}).last().fill('Compara nuestras presentaciones');
+  const traffic = observeWrites(page);
+  try {
+    const patch = page.waitForResponse(response=>new URL(response.url()).pathname===`${ROOT}/campaigns/${draft.id}` && response.request().method()==='PATCH');
+    await form.getByRole('button',{name:'Guardar anuncios manuales',exact:true}).click();
+    const response = await patch; expect(response.ok(),await response.text()).toBe(true);
+    const questions = page.getByRole('region',{name:'Preguntas por anuncio'});
+    await expect(questions.getByText('Compara nuestras presentaciones',{exact:true})).toBeVisible();
+    await expect(questions.getByText(/por cada 1.000 impresiones/)).toHaveCount(2);
+    await questions.scrollIntoViewIfNeeded();
+    await captureAdvertisingSurface(page,info,'publicidad-hipotesis-seleccion');
+    await page.reload();
+    await steps.getByRole('button',{name:'3. Elegir anuncios',exact:true}).click();
+    await expect(questions.getByText('Compara nuestras presentaciones',{exact:true})).toBeVisible();
+    const saved = await f.campaign(draft.id);
+    expect(saved.validation.experiment.ads).toHaveLength(2);
+    expect(saved.validation.experiment.ads.map(ad=>ad.effective.assetId)).toEqual([media.id,media.id]);
+    expect(saved.deliveries).toEqual([]); expect(saved.revisions).toEqual([]);
+    expect(traffic.writes.map(item=>new URL(item.url).pathname)).toEqual([`${ROOT}/campaigns/${draft.id}`]);
+    await steps.getByRole('button',{name:'4. Simular y revisar',exact:true}).click();
+    const simulate = page.waitForResponse(response=>new URL(response.url()).pathname===`${ROOT}/campaigns/${draft.id}/forecast` && response.request().method()==='POST');
+    await page.getByRole('button',{name:'Guardar y obtener estimación',exact:true}).click();
+    const preview = await simulate;
+    expect(preview.ok(),await preview.text()).toBe(true);
+    expect(await preview.json()).toMatchObject({optionCount:2,source:'insufficient',preparationIdeas:[{field:'durationDays',before:1,after:3}]});
+    await expect(page.getByRole('heading',{name:'Resultado que buscas',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Elegir 3 días y volver a simular',exact:true})).toBeVisible();
+    await steps.getByRole('button',{name:'5. Autorizar publicación',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Preparar sin activar',exact:true})).toBeDisabled();
+    expect(traffic.writes.map(item=>new URL(item.url).pathname)).toEqual([`${ROOT}/campaigns/${draft.id}`,`${ROOT}/campaigns/${draft.id}/forecast`]);
+  } finally { traffic.stop(); }
+});
+
+if (process.env.OFFICIAL_META_E2E_KEY) test('publicidad con hipótesis: preparar y activar tres anuncios por API oficial sintética', async ({page}, info) => {
+  const fixtureKey = process.env.OFFICIAL_META_E2E_KEY;
+  test.setTimeout(90000);
+  page.setDefaultTimeout(8000);
+  const f = await advertisingFixture(page,info);
+  const fixture = async (method = 'GET', now) => {
+    const response = await page.request.fetch(`/__test_official_meta${now ? `?now=${encodeURIComponent(now)}` : ''}`,{method,headers:{'x-fixture-key':fixtureKey}});
+    expect(response.ok(),await response.text()).toBe(true);
+    const state = await response.json();
+    expect(state.turn?.errorCode ?? null).toBeNull();
+    return state;
+  };
+  const {connectionId} = await fixture();
+  const png = await sharp({create:{width:480,height:480,channels:3,background:'#315f42'}}).png().toBuffer();
+  const media = await f.post(`${ROOT}/assets`,{name:`${f.marker} propia`,contentType:'image/png',expectedBytes:png.length});
+  const upload = await page.request.put(`${ROOT}/assets/${media.id}/content`,{headers:{...f.headers,'content-type':'image/png','x-asset-version':String(media.version),'x-request-id':randomUUID()},data:png});
+  expect(upload.status(),await upload.text()).toBe(202);
+  await fixture('POST');
+  expect((await f.asset(media.id)).state).toBe('ready');
+  const startAt = new Date(Date.now()+15*60000).toISOString();
+  const draft = await f.post(`${ROOT}/campaigns`,{name:`${f.marker} tres anuncios`,mode:'paid',objective:'engagement',connectionId,assetId:media.id,
+    caption:'Presentación original',durationDays:3,startAt,budgetMinor:1000100,aiDisclosure:false,platforms:['facebook'],placements:['facebook_feed'],
+    marketCountries:['CO'],audience:{countries:['CO']}});
+  const url = `/admin?section=advertising&tab=campaigns&record=${draft.id}`, path = `${ROOT}/campaigns/${draft.id}`;
+  const submit = async (button, endpoint, action) => {
+    const sent = page.waitForResponse(response=>new URL(response.url()).pathname===endpoint && response.request().method()==='POST' &&
+      (!action || response.request().postDataJSON().action===action));
+    await button.click();
+    const response = await sent;
+    expect(response.ok(),await response.text()).toBe(true);
+    return response.json();
+  };
+  await page.goto(url);
+  const steps = page.getByRole('navigation',{name:'Pasos de preparación'});
+  await steps.getByRole('button',{name:'3. Elegir anuncios',exact:true}).click();
+  const manual = page.getByRole('region',{name:'Anuncios con archivos propios'});
+  await manual.getByRole('button',{name:'Elegir anuncios manualmente',exact:true}).click();
+  await manual.getByLabel('Cambio principal de la selección manual').selectOption('combination');
+  const add = manual.getByRole('button',{name:'Añadir anuncio manual',exact:true});
+  await add.press('Enter');
+  await expect(manual.getByRole('heading',{name:'Anuncio 2',exact:true})).toBeVisible();
+  await add.press('Enter');
+  await expect(manual.getByRole('heading',{name:'Anuncio 3',exact:true})).toBeVisible();
+  const captions = manual.getByRole('textbox',{name:'Texto del anuncio',exact:true});
+  await captions.nth(1).fill('Presentación con detalles');
+  await captions.nth(2).fill('Presentación para conocer el catálogo');
+  await manual.getByRole('spinbutton',{name:'Edad mínima',exact:true}).nth(2).fill('25');
+  await manual.getByRole('button',{name:'Guardar anuncios manuales',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Preguntas por anuncio'}).getByRole('article')).toHaveCount(3);
+  await steps.getByRole('button',{name:'4. Simular y revisar',exact:true}).click();
+  const forecast = await submit(page.getByRole('button',{name:'Guardar y obtener estimación',exact:true}),`${path}/forecast`);
+  expect(forecast.optionCount).toBe(3);
+  expect((await fixture()).writes).toEqual([]);
+  await steps.getByRole('button',{name:'5. Autorizar publicación',exact:true}).click();
+  const approvals = page.getByRole('group',{name:'Autorización de la revisión'});
+  const prepare = approvals.getByRole('button',{name:'Preparar sin activar',exact:true});
+  await expect(prepare).toBeDisabled();
+  for (const check of await approvals.getByRole('checkbox').all()) await check.check();
+  await submit(prepare,`${path}/actions`,'prepare-paid');
+  expect((await fixture()).writes).toEqual([]);
+  const prepared = await fixture('POST');
+  expect(prepared.activationCount).toBe(0);
+  expect(prepared.objects).toHaveLength(6);
+  expect(prepared.objects.every(row=>row.status==='PAUSED')).toBe(true);
+  const campaign = prepared.objects.find(row=>row.type==='campaign');
+  const groups = prepared.objects.filter(row=>row.type==='adset'), ads = prepared.objects.filter(row=>row.type==='ad');
+  expect(groups.map(row=>Number(row.budgetUnits)).sort((a,b)=>b-a)).toEqual([5001,5000]);
+  expect(groups.map(row=>ads.filter(ad=>ad.groupId===row.id).length).sort()).toEqual([1,2]);
+  expect(ads.map(ad=>ad.campaignId)).toEqual([campaign.id,campaign.id,campaign.id]);
+  await page.reload();
+  expect((await f.campaign(draft.id)).deliveries).toMatchObject([{state:'ready',remoteId:campaign.id,budgetSnapshot:{budgetMinor:1000100,remainingMinor:1000100}}]);
+  await page.getByRole('button',{name:'Autorizar inversión',exact:true}).click();
+  const dialog = page.getByRole('dialog',{name:'Autorizar inversión',exact:true});
+  const confirm = dialog.getByRole('button',{name:'Confirmar solicitud',exact:true});
+  await expect(confirm).toBeDisabled();
+  await expect(dialog.getByText(/3 anuncios en 2 grupos/)).toBeVisible();
+  await captureAdvertisingSurface(page,info,'publicidad-hipotesis-confirmacion');
+  await dialog.getByRole('checkbox').check();
+  await submit(confirm,`${path}/actions`,'activate-paid');
+  expect((await fixture()).activationCount).toBe(0);
+  const activated = await fixture('POST');
+  expect(activated.activationCount).toBe(1);
+  expect(activated.objects.every(row=>row.status==='ACTIVE')).toBe(true);
+  const writes = activated.writes.filter(row=>row.status==='ACTIVE');
+  expect(writes.map(row=>row.path).sort()).toEqual(activated.objects.map(row=>row.id).sort());
+  expect(writes.at(-1).path).toBe(campaign.id);
+  expect((await f.campaign(draft.id)).deliveries).toMatchObject([{state:'scheduled',remoteId:campaign.id,everActivated:true}]);
+  const afterStart = new Date(Date.parse(startAt)+5*60000).toISOString();
+  await fixture('POST',afterStart);
+  expect((await f.campaign(draft.id)).deliveries).toMatchObject([{state:'active',remoteId:campaign.id,everActivated:true}]);
+  const beforeMetrics = (await fixture()).insights.length;
+  const measured = await fixture('POST',new Date(Date.parse(startAt)+65*60000).toISOString());
+  expect(measured.insights.slice(beforeMetrics).sort()).toEqual(ads.map(ad=>`${ad.id}/insights`).sort());
+  expect(measured.writes).toEqual(activated.writes);
+  await page.reload();
+  await page.getByRole('button',{name:'Ver resultados',exact:true}).click();
+  const results = page.getByRole('region',{name:'Resultados por anuncio'});
+  await expect(results.getByRole('heading',{name:'Resultados por anuncio · Meta'})).toBeVisible();
+  await expect(results.getByText('Estado del anuncio: Activa.',{exact:true})).toHaveCount(3);
+  await expect(results.getByText(/72 h de publicación comprobada pendientes/)).toBeVisible();
+  const resultData = await f.get(`${ROOT}/results?campaignId=${draft.id}`);
+  expect(resultData.analysis.recommendations).toEqual([]);
+  expect(resultData.analysis.experiment.ads.map(ad=>ad.observed)).toEqual([11,22,33]);
+  expect(resultData.analysis.experiment.totals.values).toMatchObject({interactions:66,impressions:3600,spendMinor:450000});
+  expect(resultData.analysis.experiment.totals.values).not.toHaveProperty('reach');
+  await expect(results.getByText(/^Interacciones: (11|22|33) ·/)).toHaveCount(3);
+  await expect(results.getByRole('heading',{name:'Total de métricas sumables'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Preparar siguiente prueba',exact:true})).toHaveCount(0);
+  await results.getByRole('heading',{name:'Resultados por anuncio · Meta'}).scrollIntoViewIfNeeded();
+  await captureAdvertisingSurface(page,info,'publicidad-hipotesis-activa');
+  await info.attach('recibo del proveedor de pruebas',{body:JSON.stringify(await fixture(),null,2),contentType:'application/json'});
+});
+
 test('publicidad guiada: guardar y organizar sin publicar', async ({ page }, info) => {
   test.setTimeout(180000);
   const f = await advertisingFixture(page, info);
   const name = `${f.marker} idea`, unsavedName = `${f.marker} cambio sin guardar`;
   await navigate(page, 'Publicidad');
   const start = page.getByRole('region', { name: 'Prepara tu próxima publicación' });
-  await expect(start.getByRole('list', { name: 'Recorrido de una publicación' }).getByRole('listitem')).toHaveCount(3);
-  await expect(start.getByRole('button', { name: 'Crear publicación o campaña' })).toBeInViewport();
+  await expect(start.getByRole('button', { name: 'Crear campaña con presupuesto', exact:true })).toBeInViewport();
+  await expect(start.getByRole('button', { name: 'Publicar sin pagar', exact:true })).toBeVisible();
   const advertisingTabs = page.getByRole('navigation', { name: 'Vistas de publicidad', exact: true });
   await expect(advertisingTabs.getByRole('button', { name: 'Cuentas conectadas', exact: true })).toHaveCount(0);
   await expect(advertisingTabs.locator('option[value="connections"]')).toHaveCount(0);
@@ -180,7 +399,7 @@ test('publicidad guiada: guardar y organizar sin publicar', async ({ page }, inf
   } finally {
     page.off('dialog', discard);
   }
-  await card(page, name).getByRole('button', { name: 'Continuar borrador', exact: true }).click();
+  await card(page, name).getByRole('button', { name: 'Continuar', exact: true }).click();
   await expect(nameInput).toHaveValue(name);
 
   const reading = observeWrites(page), steps = page.getByRole('navigation', { name: 'Pasos de preparación', exact: true });
@@ -217,7 +436,7 @@ test('publicidad guiada: guardar y organizar sin publicar', async ({ page }, inf
     await expect(guide.locator(':scope > summary')).toBeFocused();
     await expect(guide).toHaveAttribute('open', '');
     await guide.locator(':scope > summary').press('Space');
-    await card(page, name).getByRole('button', { name: 'Continuar borrador', exact: true }).click();
+    await card(page, name).getByRole('button', { name: 'Continuar', exact: true }).click();
     await expect(nameInput).toHaveValue(name);
     await page.getByRole('button', { name: 'Volver a publicaciones', exact: true }).click();
     await expectView(page, { record: null });
@@ -376,7 +595,7 @@ test('publicidad guiada: archivo utilizable y archivo archivado son distintos', 
   await expect(card(page, name)).toBeVisible();
 
   await selectWorkspace(page, 'Vistas de publicidad', 'Publicaciones y campañas');
-  await page.getByRole('button', { name: 'Crear publicación o campaña', exact: true }).click();
+  await page.getByRole('button', { name: 'Abrir Estudio visual', exact: true }).click();
   await page.getByRole('button', { name: 'Elegir de biblioteca', exact: true }).click();
   const selector = page.getByRole('combobox', { name: 'Archivo de biblioteca', exact: true });
   await expect(selector).toBeVisible();
@@ -567,7 +786,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
     const reading = observeWrites(page);
     const generations = () => reading.writes.filter(({ url }) => new URL(url).pathname === `${ROOT}/generation`);
     try {
-      await actionButton(page, 'Crear publicación o campaña').click();
+      await actionButton(page, 'Abrir Estudio visual').click();
       const chat = page.getByRole('region', { name: 'Chat creativo', exact: true });
       const input = chat.getByRole('textbox', { name: 'Escríbele a Ali', exact: true });
       const contextName = 'Datos y fotos para preparar imagen';
@@ -641,7 +860,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
     const { connectionId } = remote('configure');
     await navigate(page, 'Publicidad');
     const opening = observeWrites(page);
-    await page.getByRole('button', { name: 'Crear publicación o campaña', exact: true }).click();
+    await page.getByRole('button', { name: 'Abrir Estudio visual', exact: true }).click();
     const composer = page.getByRole('region', { name: 'Estudio visual', exact: true });
     const chat = composer.getByRole('region', { name: 'Chat creativo', exact: true });
     const preview = composer.getByRole('region', { name: 'Tu pieza', exact: true });
@@ -687,7 +906,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
     await preview.getByRole('button', { name: 'Volver al archivo preparado' }).click();
     await preview.getByRole('button', { name: 'Usar esta pieza y continuar' }).click();
     await expect(page.getByRole('heading', { name: '¿Qué quieres publicar?' })).toBeFocused();
-    await page.getByRole('button', { name: 'Publicación sin inversión', exact: true }).click();
+    await page.getByRole('button', { name: 'Publicar sin pagar', exact: true }).click();
     await page.locator('input[name="name"]').fill(`${f.marker} post`);
     await page.locator('select[name="connectionId"]').selectOption(connectionId);
     await chooseOptions(page, 'Elegir redes', 'Redes donde saldrá', [/^Cuenta profesional de Instagram(?: ·|$)/]);
@@ -764,7 +983,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
     provider('configure');
     try {
       await navigate(page, 'Publicidad');
-      await actionButton(page, 'Crear publicación o campaña').click();
+      await actionButton(page, 'Abrir Estudio visual').click();
       const composer = page.getByRole('region', { name: 'Estudio visual', exact: true });
       await actionButton(composer, 'Adjuntar foto o video').click();
       const png = await sharp({ create: { width: 400, height: 500, channels: 3, background: '#448033' } }).png().toBuffer();
@@ -776,7 +995,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
       expect((await attaching).ok()).toBe(true);
       worker('asset', image.id);
       await actionButton(composer, 'Usar esta pieza y continuar').click();
-      await actionButton(page, 'Anuncio pagado').click();
+      await actionButton(page, 'Crear campaña con presupuesto').click();
       const writes = observeWrites(page);
       await expect(actionButton(page, 'Definir con IA')).toHaveCount(0);
       expect(writes.writes).toEqual([]);
@@ -791,11 +1010,11 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
       await pickMarket(page, 'Perú');
       await page.getByLabel('Presupuesto total (no diario)', { exact: false }).fill('90000');
       await page.locator('input[name="startAt"]').fill(dateTime(new Date(Date.now() + 3600000)));
-      await page.locator('input[name="endAt"]').fill(dateTime(new Date(Date.now() + 3 * 86400000)));
+      await page.getByLabel('Duración de la campaña').selectOption('3');
       const draft = await submit(page, `${ROOT}/campaigns`, actionButton(page, 'Guardar borrador'));
       const path = `${ROOT}/campaigns/${draft.id}`, actions = `${path}/actions`, audiencePath = `${path}/audience`, preflight = `${path}/browser-preflight`;
       await expectView(page, { record: draft.id });
-      await actionButton(page, '1. Definir publicación').click();
+      await actionButton(page, '1. Qué quieres lograr').click();
       await actionButton(page, 'Definir con IA').click();
       await expect(page.getByText('openai-compatible · guided-audience-synthetic', { exact: false })).toBeVisible();
       await expect(page.getByText(/Mercados: México \(MX\), Perú \(PE\)/)).toBeVisible();
@@ -857,8 +1076,10 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
       await submit(page, preflight, actionButton(page, 'Guardar y validar el mismo borrador'));
       expect(remote('preflight', draft.id).stage).toBe('validate');
       await page.reload();
-      await actionButton(page, '2. Revisar y publicar').click();
+      await actionButton(page, '4. Simular y revisar').click();
       await submit(page, `${path}/forecast`, actionButton(page, 'Guardar y obtener estimación'));
+      await actionButton(page, '5. Autorizar publicación').click();
+      await page.getByRole('checkbox',{name:/Revisé la simulación actual/}).check();
       await approveReview(page, draft.id, 'Preparar sin activar', 'prepare-paid');
       await expect(actionButton(page, 'Autorizar inversión')).toHaveCount(0);
       expect(remote('prepare', draft.id)).toMatchObject({ state: 'ready', remoteId: null });
@@ -892,7 +1113,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
     const f = await advertisingFixture(page, info);
     worker('configure');
     await navigate(page, 'Publicidad');
-    await page.getByRole('button', { name: 'Crear publicación o campaña', exact: true }).click();
+    await page.getByRole('button', { name: 'Abrir Estudio visual', exact: true }).click();
     const adjustment = page.getByRole('region', { name: 'Estudio visual', exact: true });
     await adjustment.getByRole('button', { name: 'Adjuntar foto o video', exact: true }).click();
     const vertical = await sharp({ create: { width: 540, height: 960, channels: 3, background: '#7a5522' } }).withExif({ IFD0: { Artist: 'NO-SALE-DEL-FIXTURE' } }).png().toBuffer();
@@ -1104,7 +1325,7 @@ test('publicidad guiada: campañas consultadas y ficha económica', async ({ pag
     await expect(meta).toContainText('Configuración disponible · Sin métricas');
     await expect(trade).toContainText('Sin pedidos vinculados');
     await expect(detail.getByRole('button', { name: /^(Editar|Aprobar|Pausar|Activar|Autorizar inversión|Publicar|Vincular)/i })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Crear publicación o campaña', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Crear campaña con presupuesto', exact: true })).toHaveCount(0);
     await openDisclosure(detail, /^Conjuntos de anuncios \(12\)$/);
     const children = detail.getByRole('navigation', { name: 'Páginas de conjuntos de anuncios' });
     await children.getByRole('button', { name: 'Siguiente' }).click();
@@ -1466,8 +1687,8 @@ test('aprobación orgánica no publica', async ({ page }, info) => {
     const updateEstimate = estimate.getByRole('button', { name: 'Actualizar estimación', exact: true });
     await expect(updateEstimate).toBeEnabled();
     await expect(updateEstimate).toHaveClass(/\bsubtle\b/);
-    await openDisclosure(page, 'Agregar mi propia hipótesis');
-    await estimate.getByRole('checkbox', { name: /^Quiero incluir mi hipótesis/ }).check();
+    await openDisclosure(page, 'Agregar un escenario propio');
+    await estimate.getByRole('checkbox', { name: /^Quiero incluir un escenario propio/ }).check();
     const scenario = { metric: 'facebook.interactions', lower: 3, upper: 9, basis: 'Hipótesis de ensayo: entre tres y nueve interacciones.' };
     await estimate.getByRole('combobox', { name: 'Métrica primaria' }).selectOption(scenario.metric);
     await estimate.getByRole('spinbutton', { name: 'Límite inferior' }).fill(String(scenario.lower));

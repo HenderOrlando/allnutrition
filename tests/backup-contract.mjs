@@ -369,6 +369,28 @@ export async function assertLegacyPartialRestore(store) {
 
 /** Sequential source/destination factories also work with the reset-only PG fixture. */
 export async function runSocialBackupContracts(t, factory) {
+  await t.test('una campaña antigua y una prueba con dos piezas conservan su evidencia separada', async () => {
+    const source = await factory();
+    let scenario;
+    try { scenario = await createSocialBackupScenario(source, { experiment: true }); }
+    finally { await source.close(); }
+    const target = await factory();
+    try {
+      const { bundle, ids } = scenario;
+      assert.equal(bundle.socialVersion, 2);
+      assert.equal(bundle.business.social_delivery_ads.length, 2);
+      assert.equal(bundle.business.social_measurements.find(row => row.delivery_id === ids.deliveries[0]).option_id, null);
+      const broken = structuredClone(bundle);
+      broken.business.social_measurements.find(row => row.option_id).delivery_id = ids.deliveries[0];
+      await assert.rejects(() => importData(target, broken), /Captura sin su anuncio aprobado/);
+      await importData(target, bundle);
+      const restored = await target.exportData();
+      assert.deepEqual(restored.business.social_revisions, bundle.business.social_revisions);
+      assert.deepEqual(restored.business.social_delivery_ads, bundle.business.social_delivery_ads);
+      assert.deepEqual(restored.business.social_measurements, bundle.business.social_measurements);
+    } finally { await target.close(); }
+  });
+
   await t.test('social evidence survives restoration without credentials, runnable work or publishable media',async () => {
     const source = await factory();
     let scenario;
@@ -494,7 +516,7 @@ export async function runSocialBackupContracts(t, factory) {
   });
 }
 
-async function createSocialBackupScenario(store) {
+async function createSocialBackupScenario(store, { experiment = false } = {}) {
   await importData(store,legacyPartialBackup());
   const at = '2026-11-02T12:00:00.000Z', actor = 'backup-admin';
   const editable = {version:1,created_at:at,updated_at:at};
@@ -508,16 +530,29 @@ async function createSocialBackupScenario(store) {
       await insertRow(tx,'social_connections',{id:connectionId,provider:'meta',integration_method:integrationMethod,state:'connected',data:JSON.stringify({sessionEpoch:4,identities:{pageId:'verified-page'},capabilities:{adsPublish:true,insights:true},...(index ? {disconnectPending:{state:'waiting_for_pause',action:'delete-platform-data',actorId:actor,requestId:'social-private-canary-disconnect',deliveryIds:[deliveryId]}} : {})}),...editable});
       await insertRow(tx,'social_credentials',{connection_id:connectionId,ciphertext:'social-private-canary-ciphertext',iv:'social-private-canary-iv',auth_tag:'social-private-canary-tag',version:1,updated_at:at});
       const spec = {name:`Campaña ${integrationMethod}`,integrationMethod,connectionId,assetId:ids.asset,assetHash:hash('derived-jpeg'),identities:{pageId:'verified-page'},mode:'paid',objective:'traffic',caption:'Pieza aportada',budgetMinor:5000000,currency:'COP',startAt:at,endAt:'2026-11-09T12:00:00.000Z',observationDays:7};
+      if (experiment && index === 1) {
+        const second = await tx.db.get(`SELECT * FROM ${tx.t('social_assets')} WHERE id=?`, [ids.asset]);
+        const id = randomUUID(), data = JSON.parse(second.data);
+        Object.assign(data, { originalKey:`${id}/original.png`, derivativeKey:`${id}/derivative.jpg`, derivativeSha256:hash('second-jpeg') });
+        await insertRow(tx,'social_assets',{...second,id,sha256:data.derivativeSha256,data:JSON.stringify(data)});
+        const ads = [{ assetId:ids.asset, assetHash:spec.assetHash }, { assetId:id, assetHash:data.derivativeSha256 }].map((effective, offset) => ({
+          optionId:hash(effective), title:`Foto ${offset + 1}`, groupKey:hash('shared-audience'), effective, generatedAssetId:null, generatedAssetHash:null
+        }));
+        spec.experiment = { variable:'image', referenceOptionId:ads[0].optionId, ads };
+      }
       const specHash=hash(spec), forecastId=randomUUID();
       const forecast={algorithmVersion:'social-history-v1',source:'insufficient',specHash,metricRanges:{},sampleIds:[],sampleCount:0,budgetMinor:5000000,currency:'COP',horizon:7,assumptions:[],generatedAt:at,unavailableReasons:['Sin historial comparable']};
       await insertRow(tx,'social_campaigns',{id:campaignId,connection_id:connectionId,asset_id:ids.asset,name:spec.name,mode:'paid',objective:'traffic',state:index ? 'ready' : 'active',data:JSON.stringify({...spec,forecastId}),...editable});
       await insertRow(tx,'social_revisions',{campaign_id:campaignId,revision:1,spec_hash:specHash,approved_at:at,actor_id:actor,data:JSON.stringify({spec,forecastId,forecast,acceptedWarnings:[]})});
       await insertRow(tx,'social_deliveries',{id:deliveryId,campaign_id:campaignId,revision:1,channel:'meta_ads',state:index ? 'ready' : 'active',remote_id:`remote-campaign-${index}`,next_sync_at:at,data:JSON.stringify({integrationMethod,remoteRefs:{campaignId:`remote-campaign-${index}`}}),...editable});
+      for (const ad of spec.experiment?.ads ?? []) await insertRow(tx,'social_delivery_ads',{
+        delivery_id:deliveryId, option_id:ad.optionId, asset_id:ad.effective.assetId, group_key:ad.groupKey, state:'ready', data:'{}', ...editable
+      });
       await insertRow(tx,'social_operations',{id:randomUUID(),campaign_id:campaignId,delivery_id:deliveryId,operation_key:`delivery:${deliveryId}:create_campaign`,step:'create_campaign',state:'confirmed',next_attempt_at:null,data:JSON.stringify({integrationMethod,payloadHash:hash(spec),evidence:{remoteId:`remote-campaign-${index}`}}),...editable});
       const query={since:'2026-11-02',until:'2026-11-02',dimension:'aggregate'};
       const measurement={integrationMethod,adapterVersion:index ? 'meta-ui-v1' : 'meta-api-v1',apiVersion:index ? null : 'v26.0',query,periodStart:at,periodEnd:'2026-11-02T13:00:00.000Z',timeZone:'America/Bogota',scope:'paid',attributionSetting:'7d_click',actionReportTime:'impression',dimension:'aggregate',values:{impressions:{value:4000,unit:'count',sourceMetric:'impressions',status:'reported',precision:'exact',displayValue:'4000',reason:null},spendMinor:{value:5000000,unit:'minor_currency',sourceMetric:'spend',status:'reported',precision:'exact',displayValue:'5000000',reason:null}},coverage:{complete:true}};
       const measurementId=randomUUID();
-      await insertRow(tx,'social_measurements',{id:measurementId,delivery_id:deliveryId,query_key:socialMeasurementQueryKey(measurement),fetched_at:at,payload_hash:hash(measurement),data:JSON.stringify(measurement)});
+      await insertRow(tx,'social_measurements',{id:measurementId,delivery_id:deliveryId,option_id:spec.experiment?.ads[0].optionId ?? null,query_key:socialMeasurementQueryKey(measurement),fetched_at:at,payload_hash:hash(measurement),data:JSON.stringify(measurement)});
       await insertRow(tx,'social_forecasts',{id:forecastId,campaign_id:campaignId,spec_hash:specHash,generated_at:at,data:JSON.stringify(forecast)});
       const analysis={algorithmVersion:'social-history-v1',specHash,forecastId,asOf:at,comparisons:[{metric:'linkClicks',spendMinor:measurement.values.spendMinor,measurementIds:[measurementId]}]};
       await tx.db.run(`UPDATE ${tx.t('social_campaigns')} SET data=? WHERE id=?`,[JSON.stringify({...spec,forecastId,analysis}),campaignId]);

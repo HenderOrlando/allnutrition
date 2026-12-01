@@ -5,8 +5,8 @@ const topics = [
   {
     id: 'start', title: 'Empezar y guardar una idea',
     steps: [
-      'Pulsa Crear publicación o campaña. En el Estudio visual, escribe en Chat creativo para generar o ajustar una imagen; revisa el resultado en Tu pieza. También puedes adjuntar una foto o video o elegirlo en Biblioteca sin IA ni Meta.',
-      'Usar esta pieza y continuar elige el archivo revisado. Si todavía no tienes una imagen, pulsa Definir primero, sin imagen aún. Después elige Publicación sin inversión o Anuncio pagado.',
+      'Elige Crear campaña con presupuesto o Publicar sin pagar. Basta un nombre para guardar y salir; no tienes que visitar el Estudio visual.',
+      'Si ya tienes una imagen o video, puedes elegir Usar este archivo desde su ficha privada. El Estudio visual también admite archivos propios, y solo pide imágenes cuando autorizas el envío.',
       'En Idea y oferta, decide si publicarás para la marca o para una oferta del catálogo. Guardar borrador conserva el trabajo sin publicar ni autorizar gasto.',
     ],
     example: 'Conseguir consultas por WhatsApp sobre Dúo Cacao con muestra de vainilla, «Solo con Dúo». La muestra no forma parte del contenido normal del combo.',
@@ -17,8 +17,8 @@ const topics = [
       'En Destinos, abre Elegir redes o Elegir mercados, marca las opciones y pulsa Aplicar. Cancelar o Escape deja la selección anterior intacta. En una publicación sin inversión, los países orientan el mensaje, no limitan ni garantizan la distribución.',
       'Si generas o ajustas una imagen, revisa los datos y fotos que se enviarán a OpenAI y autoriza el posible cargo de cada solicitud. El original se conserva y un envío incierto no se repite.',
       'Para un anuncio pagado, confirma los países antes de definir la audiencia. Elige público amplio sin IA, configúralo tú o solicita ayuda a Ali con su autorización separada. Elegir zonas no incluye todo el país.',
-      'Pulsa Continuar a revisión. En Qué falta antes de aprobar, cada acción te lleva al campo pendiente o a la configuración que corresponde. Después revisa la pieza por red y consulta la estimación.',
-      'Aprobar sin publicar y Preparar sin activar no envían la publicación ni autorizan inversión. Después usa Publicar, Programar o Autorizar inversión, según corresponda.',
+      'En pauta, separa la pregunta, la selección de anuncios y la simulación. Antes de pedir opciones revisa las fotos, los datos enviados y el posible cargo de generación; ese cargo no es presupuesto para Meta.',
+      'Aprobar sin publicar congela la revisión orgánica. Preparar sin activar puede crear anuncios en pausa en Meta, pero no autoriza inversión. Publicar, programar o habilitar gasto requiere una acción posterior.',
     ],
   },
   {
@@ -52,7 +52,7 @@ const topics = [
     id: 'results', title: 'Entender resultados y mejorar',
     steps: [
       'Desde una campaña propia, Ver ficha económica abre su ficha de Resultados. Las campañas consultadas tienen su ficha económica de solo lectura. Separa el punto de equilibrio simulado, lo que reportó Meta para su período y lo que dejaron los pedidos vinculados al corte del negocio. Cero y sin datos no significan lo mismo.',
-      'En Qué probar ahora, abre la captura citada directamente desde la propuesta. Cambiar aquí afecta solo el destino que revisaste; Preparar una variante conserva el original y no transfiere comentarios ni métricas.',
+      'Resultados muestra la pregunta y las cifras de cada anuncio. No hay recomendaciones de rendimiento hasta verificar 72 horas efectivas por anuncio. Preparar siguiente prueba conserva el original y crea otro borrador, sin activar gasto ni trasladar métricas.',
       'En Pedidos y gastos vinculados, busca candidatos sin guardar un vínculo. «Ali: revisar este control» te orienta en la búsqueda. Para pedir ayuda con el motivo, primero selecciona el registro exacto.',
       'En Qué aprendimos, compara la misma métrica y período según el criterio de la prueba. Período y filtros cambia qué capturas ves. Actualizar vista solo lee datos locales; Actualizar desde Meta solicita una captura y Revisar mejoras, un análisis local. Medición de la cuenta lleva a fuentes e historial, separados de la publicación.',
     ],

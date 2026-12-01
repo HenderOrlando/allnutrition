@@ -49,6 +49,48 @@ async function createRecognizedOrder(f, basics) {
 }
 
 const cases = [
+  ['las 72 horas por anuncio protegen cálculo, lectura y borrador de seguimiento', async store => {
+    const f = await createImprovementStoreFixture(store,{history:false});
+    const [reference,variant] = [id(),id()], groupKey=hash('grupo sintético');
+    const ads = [reference,variant].map((optionId,index) => ({ optionId,groupKey,title:index?'Variante':'Referencia',
+      effective:{...f.spec,caption:index?'Propuesta favorable':'Texto de referencia'},
+      criterion:{metric:'linkClicks',unit:'per_1000_impressions',operator:'gte',referenceOptionId:index?reference:variant,marginPercent:10,deadline:f.spec.endAt} }));
+    const spec = {...f.spec,experiment:{variable:'copy',referenceOptionId:reference,ads}}, specHash = hash(spec);
+    const revision = await store.db.get(`SELECT data FROM ${store.t('social_revisions')} WHERE campaign_id=?`, [f.campaignId]);
+    const frozen = JSON.parse(revision.data);
+    await store.db.run(`UPDATE ${store.t('social_revisions')} SET spec_hash=?,data=? WHERE campaign_id=?`, [specHash,JSON.stringify({...frozen,spec,forecast:{...frozen.forecast,specHash}}),f.campaignId]);
+    const interval = {from:'2026-10-30T05:00:00.000Z',to:spec.endAt,verifiedAt:spec.endAt,source:'meta_api',campaignActive:true,groupActive:true,adActive:true};
+    for (const [index,ad] of ads.entries()) {
+      const adId = String(601+index);
+      await insertRow(store,'social_delivery_ads',{delivery_id:f.deliveryId,option_id:ad.optionId,asset_id:f.assetId,group_key:groupKey,remote_group_id:'631',remote_ad_id:adId,state:'completed',
+        ...editable({activityIntervals:[{...interval,...(index && {from:'2026-10-30T05:00:01.000Z'})}]})});
+      const {id:captureId,deliveryId,fetchedAt,payloadHash,...capture}=improvementMeasurement(spec,{...f.delivery,remoteRefs:{adId}}, {id:id(),values:{linkClicks:exactMetric(index?160:100)}});
+      const data={...capture,remoteCampaignId:f.delivery.remoteId,remoteGroupId:'631',remoteAdId:adId,evidence:{configurationVerifiedAt:spec.endAt,configurationDifferences:[]}};
+      await insertRow(store,'social_measurements',{id:captureId,delivery_id:deliveryId,option_id:ad.optionId,query_key:hash(data.query),fetched_at:fetchedAt,payload_hash:hash(data),data:JSON.stringify(data)});
+    }
+    assert.deepEqual((await analyze(f)).recommendations,[]);
+    const before = await readSocialAnalysis(store,f.campaignId,{asOf:CUT});
+    assert.equal(before.adviceEligible,false); assert.equal(before.experiment.remainingMs,1000);
+    await store.db.run(`UPDATE ${store.t('social_delivery_ads')} SET data=?,version=version+1 WHERE delivery_id=? AND option_id=?`,[JSON.stringify({activityIntervals:[interval]}),f.deliveryId,variant]);
+    const evaluated = await analyze(f,{requestId:id()});
+    const rec = evaluated.recommendations.find(item=>item.optionId===variant);
+    assert.equal(rec?.experimentOutcome,'confirmed');
+    assert.equal(rec.metricIds.length,2);
+    assert.deepEqual((await readSocialAnalysis(store,f.campaignId,{asOf:CUT})).experiment.ads.map(ad=>ad.status),['refuted','confirmed']);
+    const learning = (await getSocialLearnings(store,{campaignId:f.campaignId})).learnings.find(item=>item.optionId===variant);
+    assert.equal(learning?.conclusion,'confirmed');
+    assert.deepEqual(learning.metricIds,rec.metricIds);
+    await store.db.run(`UPDATE ${store.t('social_delivery_ads')} SET data=? WHERE delivery_id=? AND option_id=?`,[JSON.stringify({activityIntervals:[]}),f.deliveryId,variant]);
+    assert.deepEqual((await readSocialAnalysis(store,f.campaignId,{asOf:CUT})).recommendations,[]);
+    await assert.rejects(() => socialRecommendationAction(store,rec.id,'duplicate-from-recommendation',{version:rec.version,evidenceHash:rec.evidenceHash,requestId:id()},f.actorId,{now:CLOCK}),{status:409});
+    await store.db.run(`UPDATE ${store.t('social_delivery_ads')} SET data=? WHERE delivery_id=? AND option_id=?`,[JSON.stringify({activityIntervals:[interval]}),f.deliveryId,variant]);
+    const next = await socialRecommendationAction(store,rec.id,'duplicate-from-recommendation',{version:rec.version,evidenceHash:rec.evidenceHash,requestId:id()},f.actorId,{now:CLOCK});
+    const draft = await row(store,'social_campaigns',next.id);
+    assert.equal(draft.caption,'Propuesta favorable');
+    assert.equal(draft.startAt,null); assert.equal(draft.endAt,null); assert.equal(draft.experiment,undefined);
+    assert(!(await store.db.get(`SELECT id FROM ${store.t('social_deliveries')} WHERE campaign_id=?`,[next.id])));
+    assert.equal((await row(store,'social_deliveries',f.deliveryId)).state,'completed');
+  }],
   ['local reads are side-effect free; a new incomplete capture at the same cut makes the proposal non-applicable', async store => {
     const f = await createImprovementStoreFixture(store), analysis = await analyze(f), rec = analysis.recommendations.find(item => item.ruleKey === 'weak_link_ctr');
     assert.equal((await readSocialAnalysis(store, f.campaignId, { asOf: CUT })).status, 'current');

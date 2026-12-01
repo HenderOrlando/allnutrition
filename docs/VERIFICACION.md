@@ -1,5 +1,14 @@
 # Verificación v3 — administración de negocio
 
+## Publicidad con hipótesis · esquema v20 · verificación local
+
+- PostgreSQL 16 descartable: `TEST_PG_GROUPS=schema,backup npm run test:postgres` aprobó 18 pruebas; `TEST_PG_GROUPS=social npm run test:postgres` aprobó 219. El respaldo conservó campaña histórica, selección aprobada y capturas por anuncio, sin iniciar trabajo restaurado.
+- `tests/social-api-jobs.test.mjs` y `tests/social-meta-publishing.test.mjs`: 77 pruebas aprobadas con transporte sintético, incluidas preparación en pausa, tres anuncios y COP 10.001 repartidos en COP 5.001 + 5.000, conciliación sin duplicados y negativa por saldo o identidad no verificables. La vía asistida comprobó que no prepara un subconjunto y conserva la pausa de emergencia.
+- Las pruebas de resultados cubren 71:59:59 frente a 72:00:00, pausas, un día sin recomendaciones al cuarto, evidencia tardía, totales que no suman alcance y preparación explícita de otro borrador. Meta no se consultó para acreditar intervalos continuos reales.
+- Chromium de escritorio y móvil contra la aplicación compilada en `https://localhost`, con bases `allnutrition_test` separadas: se verificaron la previsualización sin escrituras, selección manual, foco en el diálogo de archivos y simulación sin credenciales de Meta.
+- `bash tests/e2e/run-official-meta.sh`: un recorrido de activación multianuncio aprobado por perfil, cada uno con un PostgreSQL 16 desechable y su propio proveedor sintético. El navegador guardó tres anuncios con un archivo común, simuló y confirmó preparación e inversión por separado. El recibo confirmó una campaña en pausa con dos grupos de COP 5.001 y 5.000, tres anuncios, y una sola activación de la campaña al final. Después del inicio, Resultados mostró los tres anuncios activos sin acreditar horas no observadas. El lanzador conserva capturas e informes de Playwright con el recibo. No se contactó Meta real ni hubo cargos.
+- El mismo recorrido avanza el reloj del servidor de pruebas hasta el primer sondeo programado. Verifica una lectura por anuncio, sin nuevas escrituras en el proveedor: 11, 22 y 33 interacciones, 66 en total y ningún total de alcance único. Resultados muestra las tres cifras; ni la API HTTP ni el panel ofrecen preparar otra prueba antes de acreditar las 72 horas.
+
 ## Centro de envíos y webhook v19 · verificación local
 
 - Node 24: **39** pruebas aprobadas en SQLite y **55** en PostgreSQL 16 desechable (grupos `shipping,schema,backup`). Se comprobaron la migración v17→v19, el sondeo habitual hasta el primer evento de guía verificado, la conciliación diaria de omisiones y la vuelta al sondeo al perder evidencia.

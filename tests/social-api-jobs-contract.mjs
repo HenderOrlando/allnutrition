@@ -18,7 +18,7 @@ import { saveCredentials } from '../lib/social/credentials.mjs';
 import { createMetaPublishingProvider } from './social-meta-provider.mjs';
 import { configureSocialTestRuntime } from './social-runtime-fixture.mjs';
 import { loadSocialRuntime } from '../lib/social/config.mjs';
-import { readSocialAnalysis, SOCIAL_ANALYSIS_VERSION } from '../lib/business/social-analysis.mjs';
+import { estimateSocialCampaign, readSocialAnalysis, SOCIAL_ANALYSIS_VERSION } from '../lib/business/social-analysis.mjs';
 import { projectSocialChangeDraft } from '../lib/business/social-changes.mjs';
 import { getSocialLearnings } from '../lib/business/social-learnings.mjs';
 
@@ -62,7 +62,7 @@ async function providerHttp(remote, t) {
   httpProviders.set(remote, fetchImpl);
   return fetchImpl;
 }
-async function setup(store, t, { mode = 'organic', platforms = ['facebook'], kind = 'image', publishAt = null, remote = null } = {}) {
+async function setup(store, t, { mode = 'organic', platforms = ['facebook'], kind = 'image', publishAt = null, remote = null, experimentGroups = 0 } = {}) {
   if (!storeFixtures.has(store)) {
     const root = await mkdtemp(join(tmpdir(), 'social-api-job-contract-'));
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -87,12 +87,22 @@ async function setup(store, t, { mode = 'organic', platforms = ['facebook'], kin
   const configuration = normalizeSocialCampaignInput({ name: 'Campaña de contrato', connectionId, assetId, mode, objective: mode === 'paid' ? 'traffic' : 'reach', platforms,
     marketCountries: ['CO'], audience: { countries: mode === 'paid' ? ['CO'] : [] }, caption: 'Pieza escrita por el administrador', headline: mode === 'paid' ? 'Nutrition' : '',
     destinationUrl: mode === 'paid' ? 'https://example.test/product' : '', placements: platforms.map(platform => `${platform}_${kind === 'image' ? 'feed' : 'reels'}`), budgetMinor: mode === 'paid' ? 5000000 : 0,
-    startAt: mode === 'paid' ? NOW : null, endAt: mode === 'paid' ? later(7 * 86400000) : null, publishAt, observationDays: 7, aiDisclosure: false }, { connection });
+    startAt: mode === 'paid' ? experimentGroups ? later(2 * 3600000) : NOW : null, endAt: mode === 'paid' ? later(7 * 86400000) : null,
+    ...(experimentGroups ? { durationDays: 3, budgetMinor: 1_000_100, experiment: {
+      variable: experimentGroups > 1 ? 'combination' : 'copy', referenceIndex: 0, ads: Array.from({ length: 3 }, (_, index) => ({
+        title: `Pieza ${index + 1}`, caption: `Texto de prueba ${index + 1}`, ...(experimentGroups > 1 && index === 1 ? { audience: { countries: ['CO'], ageMin: 25 } } : {})
+      }))
+    } } : {}), publishAt, observationDays: 7, aiDisclosure: false }, { connection });
   const { spec, specHash } = buildSocialSpec({ id: campaignId, state: 'draft', ...configuration }, { connection, asset, now: later(-60000) });
   await insertRow(store, 'social_campaigns', { id: campaignId, connection_id: connectionId, asset_id: assetId, name: spec.name, mode, objective: spec.objective, state: publishAt ? 'scheduled' : 'publishing', ...editable(configuration) });
   const forecast = { source: 'insufficient', algorithmVersion: 'social-history-v1', specHash, sampleIds: [], sampleCount: 0, metricRanges: {}, unavailableReasons: ['Fixture sin historial.'] };
   const runtime = await loadSocialRuntime(store, { env });
   await insertRow(store, 'social_revisions', { campaign_id: campaignId, revision: 1, spec_hash: specHash, approved_at: mode === 'organic' ? later(-3600000) : NOW, actor_id: approverId, data: JSON.stringify({ spec, configurationFingerprint: runtime.fingerprint, forecast, rightsAccepted: true, acceptedWarnings: [], ...(mode === 'paid' ? { budgetConfirmation: { investmentAccepted: true, budgetMinor: spec.budgetMinor, currency: spec.currency, startAt: spec.startAt, endAt: spec.endAt } } : {}) }) });
+  if (spec.experiment) {
+    const row = await store.db.get(`SELECT data FROM ${store.t('social_revisions')} WHERE campaign_id=? AND revision=1`, [campaignId]);
+    await store.db.run(`UPDATE ${store.t('social_revisions')} SET data=? WHERE campaign_id=? AND revision=1`,
+      [JSON.stringify({ ...JSON.parse(row.data), rightsAcceptedOptionIds: spec.experiment.ads.map(ad => ad.optionId) }), campaignId]);
+  }
   if (!remote) {
     const clock = { now: Date.parse(NOW) };
     remote = createMetaPublishingProvider({ now: () => clock.now });
@@ -103,6 +113,8 @@ async function setup(store, t, { mode = 'organic', platforms = ['facebook'], kin
   const f = { store, env, root, actorId, approverId, connectionId, connection, campaignId, assetId, assetHash, spec, specHash, remote, deliveries: [], transport: { fetchImpl: await providerHttp(remote, t) } };
   f.delivery = async channel => {
     const id = randomUUID(); await insertRow(store, 'social_deliveries', { id, campaign_id: campaignId, revision: 1, channel, state: publishAt ? 'scheduled' : 'queued', remote_id: null, next_sync_at: null, ...editable({ integrationMethod: 'api', remoteRefs: {}, ...(mode === 'organic' ? { publishRequestedBy: actorId } : {}) }) });
+    for (const ad of spec.experiment?.ads || []) await insertRow(store, 'social_delivery_ads', { delivery_id: id, channel, option_id: ad.optionId,
+      group_key: ad.groupKey, asset_id: ad.effective.assetId, state: 'queued', ...editable({ activityIntervals: [] }) });
     f.deliveries.push(id); return get(store, 'social_deliveries', id);
   };
   for (const channel of mode === 'paid' ? ['meta_ads'] : platforms) await f.delivery(channel);
@@ -142,6 +154,27 @@ const pathOf = input => new URL(input).pathname.replace(/^\//, '').replace(/^v26
 const writing = request => request.method === 'POST';
 
 const cases = [
+  ['aprobación oficial congela una revisión con todos los hijos sin iniciar escrituras ni gasto', async (store, t) => {
+    const f = await setup(store, t, {mode:'paid',experimentGroups:2}), now = f.now();
+    const base = await get(store,'social_campaigns',f.campaignId);
+    const config = Object.fromEntries(['name','mode','objective','connectionId','assetId','platforms','placements','caption','headline','destinationUrl','audience','marketCountries','aiDisclosure','startAt','durationDays','budgetMinor'].map(key=>[key,base[key]]));
+    config.experiment = { ...base.experiment, ads:base.experiment.ads.map(({title,caption,audience})=>({title,caption,audience})) };
+    const draft = await saveSocialCampaign(store,{...config,requestId:randomUUID()},f.actorId,{env:f.env,now});
+    const forecast = await estimateSocialCampaign(store,draft.id,{version:draft.version,requestId:randomUUID(),env:f.env,now,transport:f.transport},f.actorId);
+    const editableDraft = await get(store,'social_campaigns',draft.id), asset = await get(store,'social_assets',f.assetId);
+    const {spec,warnings} = buildSocialSpec(editableDraft,{connection:f.connection,asset,now});
+    const input = {version:draft.version,requestId:randomUUID(),rightsAccepted:true,investmentAccepted:true,forecastReviewed:true,
+      forecastId:forecast.id,specHash:forecast.specHash,acceptedWarnings:warnings.map(warning=>warning.key),rightsAcceptedOptionIds:spec.experiment.ads.map(ad=>ad.optionId)};
+    const options = {env:f.env,now,transport:f.transport};
+    await assert.rejects(()=>socialCampaignAction(store,draft.id,'prepare-paid',{...input,rightsAcceptedOptionIds:input.rightsAcceptedOptionIds.slice(1)},f.actorId,options),{status:409});
+    const prepared = await socialCampaignAction(store,draft.id,'prepare-paid',input,f.actorId,options);
+    assert.deepEqual(await socialCampaignAction(store,draft.id,'prepare-paid',input,f.actorId,options),prepared);
+    assert.equal(prepared.deliveryIds.length,1);
+    const children = await store.db.all(`SELECT option_id,state FROM ${store.t('social_delivery_ads')} WHERE delivery_id=?`,[prepared.deliveryIds[0]]);
+    assert.deepEqual(children.map(row=>row.option_id).sort(),input.rightsAcceptedOptionIds.sort());
+    assert(children.every(row=>row.state==='queued'));
+    assert.equal(f.remote.requests.filter(writing).length,0);
+  }],
   ['mismo post: preparar/cancelar no cambia Meta; replay y acuse perdido conservan aprobación, objeto y una sola escritura', async (store, t) => {
     const f = await setup(store, t, { platforms: ['facebook', 'instagram'] });
     await f.until(async () => (await get(store, 'social_campaigns', f.campaignId)).state === 'published');
@@ -203,6 +236,9 @@ const cases = [
       }, f.actorId, params());
     };
     await wait((await control('activate-paid')).operationId);
+    const started = f.now(), verifiedAt = later(72*3600000,started);
+    await f.sync(verifiedAt);
+    await patch(store,'social_deliveries',deliveryId,{activityIntervals:[{from:started,to:verifiedAt,verifiedAt,source:'meta_api',campaignActive:true,groupActive:true,adActive:true}]});
     const businessRevision = Number((await store.db.get(`SELECT value FROM ${store.t('counters')} WHERE id='business_revision'`)).value);
     const setAnalysis = () => patch(store, 'social_campaigns', f.campaignId, { analysis: { evidenceHash, analysisVersion: SOCIAL_ANALYSIS_VERSION, checkedAt: f.now(), asOf: f.now(), businessRevision, measurementCount: 0, recommendationIds: [recommendationId] } });
     await insertRow(store, 'social_recommendations', { id: recommendationId, campaign_id: f.campaignId, evidence_hash: evidenceHash, rule_key: 'weak_link_ctr', state: 'suggested',
@@ -381,6 +417,63 @@ const cases = [
     const final = await get(store, 'social_deliveries', delivery.id); assert.equal(final.state, 'active'); assert.equal(final.everActivated, true);
     const controls = f.remote.requests.filter(request => writing(request) && [delivery.preparedRefs.adId, delivery.preparedRefs.adSetId, delivery.preparedRefs.campaignId].includes(request.path));
     assert.deepEqual(controls.map(request => request.path), [delivery.preparedRefs.adId, delivery.preparedRefs.adSetId, delivery.preparedRefs.campaignId]);
+  }],
+  ['API journal binds each option to its own ad, recovers a lost response without a second send, and records no unproved activity', async (store, t) => {
+    const f = await setup(store, t, { mode: 'paid', experimentGroups: 2 });
+    const id = f.deliveries[0], children = async () => (await store.db.all(`SELECT * FROM ${store.t('social_delivery_ads')} WHERE delivery_id=? ORDER BY option_id`, [id])).map(entity);
+    const providerFetch = f.transport.fetchImpl;
+    let failedRead = false;
+    f.transport.fetchImpl = async (url, options) => {
+      if (!failedRead && options.method === 'GET' && f.remote.objects.get(pathOf(url))?.type === 'campaign') {
+        failedRead = true;
+        return new Response('{"error":{"code":2}}', { status: 503 });
+      }
+      return providerFetch(url, options);
+    };
+    assert.equal((await f.turn()).errorCode, 'OPERATION_UNCERTAIN');
+    const creation = (await operations(f)).find(operation => operation.step === 'experiment_campaign');
+    assert.equal(creation.state, 'uncertain', 'failed confirmation read is not proof of no effect');
+    f.transport.fetchImpl = providerFetch;
+    assert.equal((await f.turn({ now: later(1000, creation.nextAttemptAt) })).errorCode, null);
+    assert.equal(f.remote.requests.filter(request => writing(request) && request.path === 'act_400/campaigns').length, 1);
+    const campaign = (await get(store, 'social_deliveries', id)).remoteRefs.campaignId;
+    assert.equal(f.remote.objects.get(campaign).status, 'PAUSED');
+    assert.equal((await f.turn()).errorCode, null);
+    assert.ok((await children()).some(child => child.remoteGroupId && !child.remoteAdId && child.state === 'preparing'));
+    await f.until(async () => (await operations(f)).some(operation => operation.step === 'experiment_ad:1' && operation.state === 'prepared'));
+    f.remote.state.loseResponse = { path: 'act_400/ads', times: 1 };
+    assert.equal((await f.turn()).errorCode, 'OPERATION_UNCERTAIN');
+    const lost = (await operations(f)).find(operation => operation.step === 'experiment_ad:1');
+    const writes = f.remote.requests.filter(request => writing(request) && request.path === 'act_400/ads').length;
+    assert.equal((await f.turn({ now: later(1000, lost.nextAttemptAt) })).errorCode, null);
+    assert.equal(f.remote.requests.filter(request => writing(request) && request.path === 'act_400/ads').length, writes);
+    assert.equal((await get(store, 'social_operations', lost.id)).state, 'confirmed');
+    const ready = await f.ready();
+    assert.equal(ready.remoteId, campaign);
+    assert.deepEqual(Object.values(ready.remoteRefs.experiment.groups).map(group => f.remote.objects.get(group).lifetime_budget), [5001, 5000]);
+    const recorded = await children();
+    for (const option of f.spec.experiment.ads) {
+      const child = recorded.find(row => row.optionId === option.optionId), remoteAd = f.remote.objects.get(child.remoteAdId);
+      assert.equal(child.state, 'ready');
+      assert.equal(child.remoteGroupId, remoteAd.adset_id);
+      assert.equal(child.remoteGroupId, ready.remoteRefs.experiment.groups[option.groupKey]);
+      assert.equal(child.remoteCreativeId, remoteAd.creative.id);
+      assert.deepEqual(child.activityIntervals, []);
+    }
+    const activate = await f.control('activate');
+    await f.until(async () => (await get(store, 'social_operations', activate.id)).state === 'confirmed');
+    assert.equal((await get(store, 'social_deliveries', id)).state, 'scheduled');
+    assert.equal(f.remote.requests.filter(request => request.body.status === 'ACTIVE').at(-1).path, campaign);
+    assert.equal((await f.sync(later(1000, f.spec.startAt))).errorCode, null);
+    assert.equal((await get(store, 'social_deliveries', id)).state, 'active');
+    assert.ok((await children()).every(child => child.state === 'active' && child.activityIntervals.length === 0));
+    const analysisJob = await store.db.get(`SELECT state,data FROM ${store.t('job_runs')} WHERE key=?`,[`social:analysis:${f.campaignId}`]);
+    assert.equal(analysisJob?.state,'queued');
+    assert(JSON.parse(analysisJob.data).analysisRequestedAt >= f.spec.startAt);
+    const pause = await f.control('pause');
+    await f.until(async () => (await get(store, 'social_operations', pause.id)).state === 'confirmed');
+    assert.equal((await get(store, 'social_deliveries', id)).state, 'paused');
+    assert.ok((await children()).every(child => child.state === 'paused'));
   }],
   ['un recibo pagado lento conserva el lease y la siguiente etapa usa el reloj de finalización', async (store, t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.parse(NOW) });

@@ -8,6 +8,7 @@ import { selectSocialEconomicForecast } from '../lib/business/social-economics.m
 import { CommercialSummary, EconomicRecommendation, InvestmentEstimate, MetaReportedPerformance, economicPeriod } from './AdvertisingEconomics';
 import styles from './AdvertisingWorkspace.module.css';
 import resultStyles from './AdvertisingResults.module.css';
+import { ApprovedAdQuestions } from './AdvertisingOptions';
 
 const ROOT = '/api/admin/social';
 const recommendationControls = {
@@ -24,7 +25,7 @@ const resultChoiceLabels = {
   'prepare-in-place': 'Elige la recomendación y su entrega para preparar el cambio',
   dismiss: 'Elige qué recomendación descartar',
 };
-const canPrepareVariant = type => ['copy', 'creative', 'placement', 'posting_window'].includes(type);
+const canPrepareVariant = type => ['copy', 'creative', 'placement', 'posting_window', 'experiment'].includes(type);
 const canDismiss = item => item.state === 'suggested' && !Object.keys(item.changeDrafts || {}).length;
 const recommendationTarget = (item, id) => JSON.stringify([item.campaignId, item.id, item.evidenceHash, id]);
 const metricLabels = {
@@ -43,7 +44,7 @@ const windows = { cumulative: 'Acumulado', recent: 'Período reciente', recent_3
 const metricHelp = { reach: 'Personas únicas según esta consulta de la red', impressions: 'Veces que se mostró; una persona puede verlo varias veces', linkClicks: 'Clics en el enlace; no visitas ni ventas confirmadas' };
 const RESULT_FILTERS = [['integrationMethod', 'Origen de los datos', { api: 'Conexión oficial de Meta (API)', browser: 'Acceso asistido por navegador' }], ['scope', 'Tipo de resultados', scopes], ['dimension', 'Ver por', dimensions]];
 const objectives = { reach: 'Llegar a más personas', engagement: 'Conseguir interacciones', traffic: 'Llevar personas al sitio web', whatsapp: 'Conseguir consultas por WhatsApp' };
-const conclusions = { improved: 'Mejoró según este criterio', not_improved: 'No mejoró según este criterio', inconclusive: 'No se puede concluir' };
+const conclusions = { improved: 'Mejoró según este criterio', not_improved: 'No mejoró según este criterio', confirmed: 'Confirmada en esta prueba', refuted: 'Refutada en esta prueba', inconclusive: 'No se puede concluir' };
 const comparisonStates = { below: 'Debajo del rango', within: 'Dentro del rango', above: 'Encima del rango', in_progress: 'En curso: avance, no evaluación final', not_comparable: 'No comparable' };
 const campaignState = campaign => campaign.state === 'ready' && campaign.mode === 'organic'
   ? campaign.deliveries?.length ? 'Preparada' : 'Aprobada, pendiente de publicar'
@@ -173,6 +174,7 @@ function ApprovedCampaign({ campaign, onNavigate }) {
   const matchingAsset = campaign.asset?.id === spec.assetId && campaign.asset.sha256 === spec.assetHash;
   return <section className={styles.panel} style={{ minWidth: 0 }}><h3>Configuración aprobada · Solo lectura</h3>
     <p>Revisión {approved.revision} · {spec.mode === 'paid' ? 'Anuncio pagado' : 'Publicación sin inversión'} · {(spec.platforms || []).map(value => channels[value] || value).join(', ')}. Aprobó {approved.actorId} · {date(approved.approvedAt)}. Una corrección requiere otro borrador.</p>
+    {!spec.experiment && <p>No se definió una hipótesis antes de publicar.</p>}
     <details className={styles.technicalDetails}><summary>Ver configuración aprobada</summary>
     {matchingAsset && !previewError && campaign.asset.state !== 'missing_file' ? <div className={styles.assetPreview}>{spec.assetType === 'video' ? <video className={styles.previewVideo} controls preload="metadata" src={`${ROOT}/assets/${encodeURIComponent(spec.assetId)}/content?variant=derivative`} onError={() => setPreviewError(true)} aria-label="Video preparado aprobado"/> : <img className={styles.previewImage} src={`${ROOT}/assets/${encodeURIComponent(spec.assetId)}/content?variant=derivative`} alt={`Imagen preparada aprobada: ${spec.name}`} onError={() => setPreviewError(true)}/>}</div> : <p className={styles.warning}>Vista previa aprobada no disponible o hash del archivo no coincidente. Se conserva su historia, sin sustituirla por otro archivo.</p>}
     <Facts rows={[["Conexión", method(spec.integrationMethod)], ["Tipo de publicación", spec.mode === 'paid' ? 'Anuncio pagado' : 'Publicación sin inversión'], ["Objetivo", { whatsapp: 'Consultas por WhatsApp', traffic: 'Clics de enlace a web, no visitas confirmadas', reach: 'Alcance', engagement: 'Interacción' }[spec.objective] || spec.objective], ["Redes", (spec.platforms || []).map(value => channels[value] || value).join(', ')], ["Ubicaciones", (spec.placements || []).join(', ')], ["Identidades verificadas", text(spec.identities)], ["Imagen o video / SHA-256 del derivado", `${spec.assetId} / ${spec.assetHash}`], ["Texto", spec.caption], ["Título o llamada a la acción", spec.headline], ["Destino", spec.destinationUrl || spec.whatsappNumber], ["Presupuesto total, no diario", spec.mode === 'paid' ? money(spec.budgetMinor, spec.currency) : 'Sin inversión'], ["Inicio", date(spec.startAt || spec.publishAt, spec.timeZone)], ["Fin", spec.mode === 'paid' ? date(spec.endAt, spec.timeZone) : `Observación ${spec.observationDays} días, sin borrado automático`], ["Divulgación de IA", spec.aiDisclosure === true ? 'Declarada' : spec.aiDisclosure === false ? 'Sin IA declarado' : 'Sin dato']]}/>
@@ -318,7 +320,7 @@ function Recommendations({ recommendations, analysis, campaign, stale, onAction,
       {item.state === 'suggested' && <><div className={styles.actions}>
         {maintenance ? <button type="button" className="button primary" disabled={busy} onClick={() => onAction({ type })}>{type === 'measurement' ? 'Completar medición' : 'Revisar pedidos y costos vinculados'}</button> : changeDrafts.length ? changeDrafts.map(id => <button type="button" className="button primary" key={id} disabled={busy} onClick={() => onAction({ type: 'open-draft', campaignId: id })}>Retomar cambio en la misma pieza</button>) : <>
           {available.map(option => <button type="button" className="button primary" key={option.deliveryId} data-advisor-control={mark('prepare-in-place', item, option.deliveryId)} disabled={busy || stale} onClick={() => onAction({ type: 'prepare-in-place', recommendation: item, option })}>Cambiar aquí{option.channel === 'facebook' ? ' · solo Facebook' : option.channel === 'instagram' ? ' · solo Instagram' : option.channel === 'meta_ads' ? ' · pauta Meta' : ''}</button>)}
-          {canPrepareVariant(type) && <button type="button" className="button subtle" data-advisor-control={mark('duplicate-from-recommendation', item)} disabled={busy || stale} onClick={() => onAction({ type: 'duplicate-from-recommendation', recommendation: item })}>Preparar una variante</button>}
+          {canPrepareVariant(type) && <button type="button" className="button subtle" data-advisor-control={mark('duplicate-from-recommendation', item)} disabled={busy || stale} onClick={() => onAction({ type: 'duplicate-from-recommendation', recommendation: item })}>{type === 'experiment' ? 'Preparar siguiente prueba' : 'Preparar una variante'}</button>}
         </>}
         {canDismiss(item) && <button type="button" className="button subtle" data-advisor-control={mark('dismiss', item)} disabled={busy} onClick={() => onAction({ type: 'dismiss', recommendation: item })}>Descartar con motivo</button>}
       </div>{!maintenance && !changeDrafts.length && item.inPlace.filter(option => !option.allowed).map(option => <p className={styles.help} key={option.deliveryId}>{channels[option.channel]}: {option.reason}</p>)}</>}
@@ -328,7 +330,7 @@ function Recommendations({ recommendations, analysis, campaign, stale, onAction,
     <header className={resultStyles.stageTitle}><h3 id="social-results-recommendations-title">Evidencia y acciones de las recomendaciones guardadas</h3><p>Una observación no diagnostica la causa.</p></header>
     <div className={resultStyles.operation}><button type="button" className="button subtle" data-advisor-control={advisor && campaign.revisions?.length ? 'ad-results-analyze' : undefined} disabled={busy || !campaign.revisions?.length} onClick={onAnalyze}>Revisar mejoras</button><p className={styles.help}>Reevalúa la evidencia guardada aquí. No consulta a Meta, publica ni autoriza gasto.</p></div>
     {analysis?.job?.errorCode && <p className={styles.warning}>La evaluación local falló; se conserva la anterior.</p>}
-    {!recommendations.length && <p>{analysis?.status === 'current' ? 'No hay un cambio justificado por ahora.' : 'Aún no hay una evaluación vigente. Comprueba la medición antes de cambiar la pieza o invertir más.'}</p>}
+    {!recommendations.length && <p>{analysis?.adviceEligible === false ? 'Solo se muestran cifras y avisos de medición hasta comprobar 72 horas efectivas por anuncio.' : analysis?.status === 'current' ? 'No hay un cambio justificado por ahora.' : 'Aún no hay una evaluación vigente.'}</p>}
     {choices}
     {recommendations.length > 0 && card(recommendations[0])}
     {recommendations.length > 1 && <details data-advisor-disclosure><summary>Ver las demás ({recommendations.length - 1})</summary>{recommendations.slice(1).map(card)}</details>}
@@ -865,6 +867,25 @@ export default function AdvertisingResults({ api, campaignId = null, view = {}, 
       {parts.map(([key, title]) => <button type="button" key={key} className="button subtle" onClick={() => jumpToResult(`social-results-${key}`)}>{title}</button>)}
     </nav>}
     {sameRecord && <>
+      {analysis?.experiment && <section className={styles.panel} aria-label="Resultados por anuncio">
+        <h3>Resultados por anuncio · Meta</h3>
+        <p>{analysis.experiment.eligible ? 'Cada anuncio acredita al menos 72 horas de publicación.' : analysis.experiment.closed ? 'La campaña cerró sin acreditar 72 horas efectivas por anuncio.' : `${Math.ceil((analysis.experiment.remainingMs || 0) / 3600000)} h de publicación comprobada pendientes para poder evaluar.`}</p>
+        {!analysis.experiment.eligible && <p className={styles.help}>La fecha programada y los estados puntuales de Meta no prueban actividad continua. Esperar más tiempo no sustituye esa evidencia.</p>}
+        {analysis.experiment.nextSyncAt && <p>Próxima lectura programada: {date(analysis.experiment.nextSyncAt)}.</p>}
+        {analysis.experiment.metricIncident && <p className={styles.warning}>{analysis.experiment.metricIncident}</p>}
+        {analysis.experiment.ads.map(ad => <article key={ad.optionId} className={styles.card}>
+          <h4>{ad.title}</h4>
+          {ad.deliveryState && <p>Estado del anuncio: {states[ad.deliveryState] || ad.deliveryState}.</p>}
+          <p>{label(ad.criterion.metric)}: {ad.reported ? ad.reported.displayValue || number(ad.reported.value) : 'Sin datos'}{ad.reported?.status === 'estimated' && ' (estimado)'} · Última lectura: {date(ad.fetchedAt)}</p>
+          <p>{ad.label}. {ad.reason}</p>{ad.trend && <p>Tendencia provisional: {{confirmed:'favorable',refuted:'desfavorable',inconclusive:'sin diferencia suficiente',above:'alcanzaría la meta',below:'no alcanzaría la meta'}[ad.trend]}.</p>}
+          {ad.period && <p>Período: {date(ad.period.from)} – {date(ad.period.to)}</p>}
+        </article>)}
+        {analysis.experiment.totals && <div className={styles.card}>
+          <h4>Total de métricas sumables</h4><p>Suma de {analysis.experiment.totals.optionCount} anuncios con el mismo período: {date(analysis.experiment.totals.from)} – {date(analysis.experiment.totals.to)}. No suma personas alcanzadas.</p>
+          <Facts rows={Object.entries(analysis.experiment.totals.values).map(([key,value])=>[label(key),key === 'spendMinor' ? money(value,analysis.experiment.totals.currency) : number(value)])}/>
+        </div>}
+        <ApprovedAdQuestions experiment={approved?.spec?.experiment}/>
+      </section>}
       <InvestmentEstimate key={id} spec={spec} budget={approved || spec.budgetMinor > 0 ? spec.budgetMinor : null} currency={spec.currency}
         source={approved ? 'Presupuesto aprobado' : 'Presupuesto del borrador'} forecast={economicForecast}
         alreadyRan={campaign.deliveries?.some(delivery => delivery.everActivated || delivery.activatedAt) || results.performance?.some(row => row.channel === 'meta_ads' && row.spend?.value > 0)}/>
