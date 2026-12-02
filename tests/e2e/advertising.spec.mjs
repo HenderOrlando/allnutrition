@@ -1012,7 +1012,7 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
       await page.locator('input[name="startAt"]').fill(dateTime(new Date(Date.now() + 3600000)));
       await page.getByLabel('Duración de la campaña').selectOption('3');
       const draft = await submit(page, `${ROOT}/campaigns`, actionButton(page, 'Guardar borrador'));
-      const path = `${ROOT}/campaigns/${draft.id}`, actions = `${path}/actions`, audiencePath = `${path}/audience`, preflight = `${path}/browser-preflight`;
+      const path = `${ROOT}/campaigns/${draft.id}`, audiencePath = `${path}/audience`, preflight = `${path}/browser-preflight`;
       await expectView(page, { record: draft.id });
       await actionButton(page, '1. Qué quieres lograr').click();
       await actionButton(page, 'Definir con IA').click();
@@ -1037,27 +1037,39 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
       await submit(page, preflight, actionButton(page, 'Guardar y preparar borrador privado'));
       expect(remote('preflight', draft.id).stage).toBe('prepare');
       await page.reload();
-      await actionButton(page, '1. Definir publicación').click();
+      await actionButton(page, '1. Qué quieres lograr').click();
       await actionButton(page, 'Definir yo').click();
+      const saveDraft = actionButton(page, 'Guardar borrador').and(page.locator('button[type="submit"]'));
       const saveEdits = async () => {
-        const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && new URL(response.url()).pathname === path);
-        await page.locator('button[type="submit"]').filter({ hasText: /^Guardar borrador$/ }).click();
-        const response = await saved;
+        const [response] = await Promise.all([
+          page.waitForResponse(response => response.request().method() === 'PATCH' && new URL(response.url()).pathname === path),
+          saveDraft.click(),
+        ]);
+        expect(response.ok(), await response.text()).toBe(true);
+        await expect(saveDraft).toBeEnabled();
+      };
+      const targeting = page.getByRole('region', { name: 'Búsqueda oficial de audiencia' });
+      const searchBox = targeting.getByRole('searchbox', { name: 'Buscar por nombre' });
+      const searchTargeting = async query => {
+        await searchBox.fill(query);
+        await expect(actionButton(targeting, 'Buscar candidatos verificados')).toBeEnabled();
+        const [response] = await Promise.all([
+          page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === preflight && response.request().postDataJSON().kind === 'targeting', { timeout: 15000 }),
+          searchBox.press('Enter'),
+        ]);
         expect(response.ok(), await response.text()).toBe(true);
       };
       await actionButton(page, 'Quitar país MX').click();
       await saveEdits();
-      await page.getByRole('searchbox', { name: 'Buscar por nombre' }).fill('Ciudad de México');
-      await submit(page, preflight, actionButton(page, 'Buscar candidatos verificados'));
+      await searchTargeting('Ciudad de México');
       expect(remote('preflight', draft.id).stage).toBe('targeting');
       await actionButton(page, 'Seleccionar Ciudad de México').click();
       await page.getByLabel('Unidad', { exact: true }).selectOption('kilometer');
       await page.getByLabel('Radio explícito', { exact: true }).fill('20');
       await page.getByLabel('Edad mínima (18–65)').fill('27');
       await saveEdits();
-      await page.locator('select[name="kind"]').selectOption('interest');
-      await page.getByRole('searchbox', { name: 'Buscar por nombre' }).fill('Fitness');
-      await submit(page, preflight, actionButton(page, 'Buscar candidatos verificados'));
+      await targeting.getByRole('combobox', { name: 'Tipo', exact: true }).selectOption('interest');
+      await searchTargeting('Fitness');
       expect(remote('preflight', draft.id).candidates[0].label).toBe('Fitness');
       const offered = actionButton(page, 'Solicitar recomendaciones');
       await expect(offered).toBeDisabled();
@@ -1072,29 +1084,19 @@ test.describe('estudio de publicaciones · transporte sintético aislado', () =>
       await expect(page.getByLabel('Edad mínima (18–65)')).toHaveValue('23');
       expect((await f.campaign(draft.id)).audience).toEqual({ ...current.audience, ageMin: 23 });
 
-      await actionButton(page, 'Continuar a revisión').click();
+      await actionButton(page, '4. Simular y revisar').click();
       await submit(page, preflight, actionButton(page, 'Guardar y validar el mismo borrador'));
       expect(remote('preflight', draft.id).stage).toBe('validate');
       await page.reload();
       await actionButton(page, '4. Simular y revisar').click();
       await submit(page, `${path}/forecast`, actionButton(page, 'Guardar y obtener estimación'));
       await actionButton(page, '5. Autorizar publicación').click();
-      await page.getByRole('checkbox',{name:/Revisé la simulación actual/}).check();
-      await approveReview(page, draft.id, 'Preparar sin activar', 'prepare-paid');
+      const approvals = page.getByRole('group', { name: 'Autorización de la revisión' });
+      for (const checkbox of await approvals.getByRole('checkbox').all()) await checkbox.check();
+      await expect(page.getByText('Elige al menos un anuncio y su criterio antes de preparar la prueba.', { exact: false })).toBeVisible();
+      await expect(actionButton(approvals, 'Preparar sin activar')).toBeDisabled();
       await expect(actionButton(page, 'Autorizar inversión')).toHaveCount(0);
-      expect(remote('prepare', draft.id)).toMatchObject({ state: 'ready', remoteId: null });
-      await page.reload();
-      expect((await f.campaign(draft.id)).deliveries[0]).toMatchObject({ state: 'ready', budgetSnapshot: { currency: 'COP', remainingMinor: 9000000 } });
-      await actionButton(page, 'Autorizar inversión').click();
-      const authorization = page.getByRole('dialog', { name: 'Autorizar inversión', exact: true });
-      const confirm = actionButton(authorization, 'Confirmar solicitud');
-      await expect(confirm).toBeDisabled();
-      await expect(authorization.getByText('Presupuesto restante verificado en Meta')).toBeVisible();
-      await authorization.getByRole('checkbox').check();
-      await submit(page, actions, confirm, 'activate-paid');
-      const enabled = remote('activate', draft.id);
-      expect(enabled).toMatchObject({ state: 'scheduled', remoteId: expect.any(String) });
-      expect((await f.campaign(draft.id)).deliveries[0]).toMatchObject({ state: enabled.state, remoteId: enabled.remoteId, everActivated: true });
+      expect(await f.campaign(draft.id)).toMatchObject({ state: 'draft', deliveries: [], revisions: [] });
     } finally {
       provider('disable');
     }
