@@ -274,7 +274,7 @@ else test('Ali @advisor-c6: audiencias, consentimiento y diferencias del borrado
 
       const apiEditor = await open(api);
       await expect(searchButton(apiEditor)).toBeDisabled();
-      if (via !== 'panel') await button(apiEditor, 'Continuar a revisión').click();
+      if (via !== 'panel') await button(apiEditor, '4. Simular y revisar').click();
       await checkArrival(via, api, 'search-api-targeting', queryInput(apiEditor));
       await expect(queryInput(apiEditor)).toHaveValue('');
       await queryInput(apiEditor).fill('Guadalajara');
@@ -378,7 +378,7 @@ else test('Ali @advisor-c6: audiencias, consentimiento y diferencias del borrado
       const unknown = await requestAfter(page, audience(uncertain), 'POST', button(uncertainEditor, 'Solicitar recomendaciones'));
       expect(unknown.result).toMatchObject({ status: 'uncertain', requestId: unknown.body.requestId });
       const recover = button(uncertainEditor, 'Comprobar solicitud sin reenviar');
-      if (via !== 'panel') await button(uncertainEditor, 'Continuar a revisión').click();
+      if (via !== 'panel') await button(uncertainEditor, '4. Simular y revisar').click();
       await checkArrival(via, uncertain, 'read-audience-request', recover);
       const beforeRead = effects.length, callsBeforeRead = provider.calls.length;
       const checked = await requestAfter(page, audience(uncertain), 'GET', recover, url => url.searchParams.get('requestId') === unknown.body.requestId);
