@@ -13,6 +13,7 @@
 - El webhook queda inactivo hasta guardar el secreto vigente, cifrado, en **Configuración → Proveedores de envíos → Heka · API oficial → Webhook de Heka**. Guardarlo o retirarlo no modifica el destino en Heka ni afecta FN Studio. El sondeo habitual solo pasa a conciliación logística diaria tras verificar un evento de guía real contra la API oficial.
 - Las novedades con vínculo verificable permiten abrir **Caja de este envío**. Cobro directo, recepción de liquidación y pago de gastos usan confirmación manual; leer, resolver y sincronizar no registran dinero.
 - El sondeo acepta el número de página actual devuelto por Heka como texto decimal; sigue rechazando páginas que no corresponden a la consulta.
+- La lectura del historial de Heka no bloquea el cambio de vista. Los guardados y operaciones en curso mantienen su protección de navegación.
 
 ## Centro de envíos · esquema v18
 

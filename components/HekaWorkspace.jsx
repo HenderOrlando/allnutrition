@@ -145,7 +145,6 @@ function Workbench({ api, config, view, shippingArrival, onNavigate, onPanel, on
       onResult(operation === 'sticker' ? response : response.result);
     });
   }
-  function readJournal(onResult) { void run(async request => onResult((await request(`${HEKA_ROOT}/operate`)).mutations)); }
   function review(operation, input, context) {
     const fingerprint = JSON.stringify([operation, input]);
     if (intent.current?.fingerprint !== fingerprint) intent.current = { fingerprint, requestId: crypto.randomUUID() };
@@ -252,7 +251,7 @@ function Workbench({ api, config, view, shippingArrival, onNavigate, onPanel, on
       onOpenShipment={record=>onNavigate({section:'orders',tab:'shipments',record})} pushControl={<ShippingPushControl api={api} config={config}/>} advisorFocus={catalogRequest?.focus} onInteractionStateChange={setNovelties}/>}
     {tab==='stickers'&&config.configured&&<HekaStickers busy={busy} perform={perform} ids={stickers} onIds={setStickers}
       mode={stickerMode} onMode={setStickerMode} documentId={stickerDocument} onDocumentId={setStickerDocument}/>}
-    {tab==='journal'&&<HekaJournal key={latest ? `${latest.requestId}:${latest.state}:${latest.reconciledAt ?? ''}` : 'journal'} config={config} busy={busy} readJournal={readJournal} onReview={reviewEvidence} latest={latest} linking={linking} headingRef={journalHeading} advisorFocus={catalogRequest?.focus}/>}
+    {tab==='journal'&&<HekaJournal key={latest ? `${latest.requestId}:${latest.state}:${latest.reconciledAt ?? ''}` : 'journal'} api={api} config={config} busy={busy} onReview={reviewEvidence} latest={latest} linking={linking} headingRef={journalHeading} advisorFocus={catalogRequest?.focus}/>}
     {pending && <HekaConfirmation title={title} action={action} acknowledgement={acknowledgement} busy={busy} error={error} onClose={closeReview} onConfirm={confirm} disabled={link && !linkOrder} confirmationKey={link ? `${linkOrder?.id}:${linkDraft}` : undefined}
       advisorControl={create?'heka-guide-confirmation':solve?'heka-novelty-confirmation':link?'heka-link-confirmation':reconcileGuide?'heka-uncertain-guide-verification':'heka-uncertain-novelty-verification'} onStartAdvisor={()=>openAli({type:'revisión de Heka'})}>
       <HekaEnvironment environment={config.environment}/>

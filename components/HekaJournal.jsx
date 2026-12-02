@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { HEKA_ID, HekaCards, HekaFields, HekaValues, carrierLabel } from './HekaForms';
-import { hekaEnvironment } from './HekaPanel';
+import { HEKA_ROOT, HekaAlert, hekaEnvironment, useHekaRequest } from './HekaPanel';
 import { HekaGuideOrderLink } from './HekaOrderLink';
 
 const STATES = { sending: 'En curso', succeeded: 'Confirmada por Heka', uncertain: 'Resultado incierto', rejected: 'Rechazada' };
@@ -57,9 +57,15 @@ function JournalRow({ mutation, config, busy, onReview, linking, unique }) {
   </>;
 }
 
-export default function HekaJournal({ config, busy, readJournal, onReview, latest, linking, headingRef, advisorFocus }) {
+export default function HekaJournal({ api, config, busy, onReview, latest, linking, headingRef, advisorFocus }) {
   const [journal, setJournal] = useState(null);
-  function refresh() { readJournal(setJournal); }
+  const { busy: reading, error, run } = useHekaRequest(api);
+  function refresh() {
+    void run(async (request, signal) => {
+      const { mutations } = await request(`${HEKA_ROOT}/operate`);
+      if (!signal.aborted) setJournal(mutations);
+    });
+  }
   useEffect(refresh, []);
   const known = journal ?? (latest ? [latest] : null);
   let guides = 0, novelties = 0;
@@ -71,7 +77,8 @@ export default function HekaJournal({ config, busy, readJournal, onReview, lates
   return <section className="settings-card" aria-label="Historial de operaciones Heka">
     <h3 ref={headingRef} tabIndex={-1} data-advisor-control={needsSelection?advisorFocus:undefined}>Historial de operaciones</h3>
     <p>Solicitudes recientes de emisión y solución. Este historial no conserva datos del destinatario ni el texto de la solución.</p>
-    <button type="button" className="button subtle" disabled={busy} onClick={refresh}>Actualizar historial</button>
+    <button type="button" className="button subtle" disabled={busy || reading} onClick={refresh}>Actualizar historial</button>
+    <HekaAlert error={error}/>
     {known?.length === 0 && <p>No hay operaciones registradas.</p>}
     {known?.length > 0 && <HekaCards rows={known.map(item => ({ ...item, _id: item.requestId }))}>{mutation => <JournalRow mutation={mutation} config={config} busy={busy} onReview={onReview} linking={linking} unique={(mutation.operation==='createGuide'?guides:novelties)===1}/>}</HekaCards>}
   </section>;

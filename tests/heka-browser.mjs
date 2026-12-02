@@ -178,10 +178,34 @@ async function prepareGuide(workspace, product) {
 }
 
 async function exercise(page, log, uncertainty) {
-  const classic = await saveFixture(page, log);
+  let release, intercepted = false;
+  const hold = new Promise(resolve => { release = resolve; });
+  const endpoint = `**${SETTINGS}/operate`;
+  const delayJournal = async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    intercepted = true;
+    await hold;
+    try { await route.abort(); }
+    catch (error) {
+      // Leaving the history unmounts it and aborts the intercepted request.
+      if (!/Route is already handled!/.test(error.message)) throw error;
+    }
+  };
+  await page.route(endpoint, delayJournal);
   const workspace = center(page);
-  await expect(workspace).toContainText('Entorno Heka: Pruebas');
-  await selectWorkspace(page, 'Vistas de pedidos', 'Seguimiento de envíos');
+  let classic;
+  try {
+    classic = await saveFixture(page, log);
+    await expect(workspace).toContainText('Entorno Heka: Pruebas');
+    const journal = workspace.getByRole('region', { name: 'Historial de operaciones Heka' });
+    await expect.poll(() => intercepted).toBe(true);
+    await expect(button(journal, 'Actualizar historial')).toBeDisabled();
+    await selectWorkspace(page, 'Vistas de pedidos', 'Seguimiento de envíos');
+    await expect(page).toHaveURL(url => url.searchParams.get('tab') === 'shipments');
+  } finally {
+    release();
+    await page.unroute(endpoint, delayJournal);
+  }
   await button(page, 'Abrir Centro de envíos').click();
   await expect(workspace).toContainText('Entorno Heka: Pruebas');
   const search = form(workspace, 'Buscar guías');
@@ -959,6 +983,7 @@ async function main() {
     const scenarios = filter ? advisor.filter(([, , exercise]) => exercise === filter)
       : arg==='--push-worker'?standard.filter(([, , check])=>check===exercisePushWorker)
       : arg==='--webhook'?standard.filter(([, , check])=>check===exerciseHekaWebhook)
+      : arg==='--workspace-navigation'?standard.slice(0,2)
       : arg==='--production-autofill' ? standard.filter(([, , check])=>check===exerciseProductionAutofill)
       : arg==='--shipping-autofill' ? standard.filter(([, , check])=>check===exerciseCenter||check===exerciseProductionAutofill)
       : arg==='--shipping-center' ? standard.filter(([, , check])=>[exerciseCenter,exerciseProductionAutofill,exercisePushWorker,exerciseHekaWebhook,exerciseShippingFinance].includes(check)) : arg === '--ali-link' ? link : arg === '--ali-verify' ? verification : [...standard, ...link, ...advisor, ...verification];
