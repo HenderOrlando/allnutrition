@@ -222,13 +222,13 @@ if(process.argv[2]==='--serve-campaign-controls'){
       const editor = page.locator(`[data-campaign-draft-editor="${saved.id}"]`);
       const section = editor.getByRole('region', { name: 'Consulta una estimación' });
       if (via !== 'panel') await button(editor, '1. Definir publicación').click();
-      const scenario = section.getByText('Agregar mi propia hipótesis', { exact: true });
+      const scenario = section.getByText('Agregar un escenario propio', { exact: true });
       const start = socialWrites.length;
       await reach(page, via, 'prepare-forecast-scenario', 'agregar mi propia hipótesis', scenario);
       await assertExact(saved.id);
       expect(socialWrites.slice(start)).toEqual([]);
       await scenario.click();
-      await section.getByRole('checkbox', { name: /Quiero incluir mi hipótesis/ }).check();
+      await section.getByRole('checkbox', { name: /^Quiero incluir un escenario propio/ }).check();
       await section.getByLabel('Métrica primaria').selectOption('facebook.interactions');
       await section.getByLabel('Límite inferior').fill('15');
       await section.getByLabel('Límite superior').fill('5');
@@ -373,6 +373,7 @@ if(process.argv[2]==='--serve-campaign-controls'){
       expect(socialWrites).toHaveLength(offset);
       await store.db.run(`UPDATE ${store.t('social_campaigns')} SET data=json_set(data,'$.forecastId',?) WHERE id=?`,[forecastId,apiDraft.id]);
       await page.reload();
+      if(via==='panel')await button(apiEditor,'5. Autorizar publicación').click();
       const approval=apiEditor.getByRole('group',{name:'Autorización de la revisión'});
       await reach(page,via,'prepare-paid','preparar sin activar',approval);
       for(const checkbox of await approval.getByRole('checkbox').all())await expect(checkbox).not.toBeChecked();
