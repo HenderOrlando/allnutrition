@@ -1584,8 +1584,9 @@ test('estudio de publicaciones · abrir la captura exacta y preparar una variant
   await expect(page.getByRole('heading', { name: 'Paso 1 de 2 · Definir publicación' })).toBeVisible();
   const reads = observeWrites(page);
   try {
-    await expect(page.getByText(/Revisa el texto de la versión que alcanzó el criterio/)).toBeVisible();
-    await page.getByRole('button', { name: 'Usar esta idea', exact: true }).click();
+    const editor = page.getByRole('group', { name: 'Paso 1 de 2 · Definir publicación', exact: true });
+    await expect(editor.getByText(/Revisa el texto de la versión que alcanzó el criterio/)).toBeVisible();
+    await editor.getByRole('button', { name: 'Usar esta idea', exact: true }).click();
     await expect(page.getByText(/Se añadió una orientación editable/)).toBeVisible();
     await expect(page.locator('textarea[name="caption"]')).toHaveValue(child.caption);
     expect(reads.writes).toEqual([]);
