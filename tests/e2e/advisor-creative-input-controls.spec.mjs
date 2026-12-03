@@ -129,6 +129,7 @@ else test('Ali @advisor-c6: indicaciones, fotos, consentimiento exacto y progres
     const openPicker = async () => { await openReview(); await button(review, referencesTitle).click(); };
     const exactStudio = async id => expect(page).toHaveURL(url => url.searchParams.get('record') === 'new' && url.searchParams.get('studio') === id);
     await page.goto(studioPath);
+    await button(page, 'Abrir Estudio visual').click();
     await expect(studio.getByRole('region', { name: 'Compositor' })).toContainText('No está configurado el servicio de imágenes.', { timeout: 30000 });
     await openReview();
     await expect(review).toContainText('No está configurado el servicio de imágenes.');
