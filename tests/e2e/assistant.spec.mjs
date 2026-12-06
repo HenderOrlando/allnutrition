@@ -1604,7 +1604,7 @@ test('Ali @advisor-c6: contrasta filtros de informes y envíos y entradas privad
         await expect(p).toHaveURL(url=>url.searchParams.get('integrationMethod')==='browser'&&url.searchParams.get('record')===campaign.id);
         await expect(p.getByRole('button',{name:'Quitar filtro: Origen de los datos: Acceso asistido por navegador'})).toBeVisible();
       }},
-      {id:'advertising.open-studio',search:'abrir chat creativo',href:`${campaignView}&record=new`,target:p=>p.getByRole('heading',{name:'Estudio visual',exact:true}),native:async p=>{
+      {id:'advertising.open-studio',search:'abrir chat creativo',href:`${campaignView}&record=new&studio=new`,target:p=>p.getByRole('heading',{name:'Estudio visual',exact:true}),native:async p=>{
         await expect(p.getByRole('region',{name:'Estudio visual',exact:true})).toBeVisible();
         await expect(p.getByRole('button',{name:'Volver a publicaciones',exact:true})).toBeVisible();
       }},
@@ -8282,7 +8282,7 @@ test('Ali @advisor-c6: prepara, revisa y guarda campañas locales sin contactar 
     const campaignTitle = name => page.getByRole('heading', { name, exact: true, level: 2 });
     const campaignName = page.getByRole('textbox', { name: /^Nombre de la publicación/ });
     const radio = mode => page.locator(`input[type=radio][name=mode][value=${mode}]`);
-    const save = button('Guardar borrador'), start = button('Crear publicación o campaña'), skip = button('Definir primero, sin imagen aún');
+    const save = button('Guardar borrador'), start = button('Abrir Estudio visual'), skip = button('Definir primero, sin imagen aún');
     const cancel = button('Cancelar trabajo / detener anuncios');
     const confirmation = dialog('Cancelar trabajo o pausar anuncios emitidos');
     const cancelConfirm = confirmation.getByRole('button', { name: 'Confirmar solicitud', exact: true });
@@ -8325,7 +8325,7 @@ test('Ali @advisor-c6: prepara, revisa y guarda campañas locales sin contactar 
         await expect(row(otherName)).toHaveCount(0);
         await arrive(via, 'open-campaign', 'retomar publicación', search);
         await expect(page).toHaveURL(url => ['q', 'status', 'mode', 'objective', 'network'].every(key => url.searchParams.get(key) === expected[key]));
-        await row(primaryName).getByRole('button', { name: 'Continuar borrador', exact: true }).click();
+        await row(primaryName).getByRole('button', { name: 'Continuar', exact: true }).click();
         await onRecord(primary.id);
         const title = campaignTitle(primaryName);
         await expect(title).toBeVisible();
@@ -8529,11 +8529,11 @@ test('Ali @advisor-c6: prepara, revisa y guarda campañas locales sin contactar 
         const count = writes.length, unchanged = await receipts(), draftName = `Idea nueva ${marker} ${via}`;
         const namedRows = () => store.db.all(`SELECT id,version,state FROM ${store.t('social_campaigns')} WHERE name=? ORDER BY id`, [draftName]);
         if (via === 'panel') await start.click();
-        await arrive(via, 'choose-publication-mode', 'definir primero sin imagen', skip);
+        await arrive(via, 'choose-publication-mode', 'elegir campaña con presupuesto o publicar sin pagar', skip);
         await onRecord('new');
         await skip.click();
         await expect(heading('¿Qué quieres publicar?')).toBeFocused();
-        await button('Anuncio pagado').click();
+        await button('Crear campaña con presupuesto').click();
         await expect(radio('paid')).toBeChecked();
         await expect(heading('Presupuesto y agenda')).toBeVisible();
         await radio('organic').check();
@@ -10910,7 +10910,7 @@ test('Ali @advisor-c6: cuenta, presupuesto y audiencia pagada se preparan localm
       const total = editor.locator('[name=budgetMinor]');
       const message = editor.locator('[name=caption]'), text = `Texto local todavía sin guardar ${marker} ${via}`;
       await message.fill(text);
-      if (via !== 'panel') await button('Continuar a revisión').click();
+      if (via !== 'panel') await button('4. Simular y revisar').click();
       await arrive(via, saved.id, 'choose-connection', 'seleccionar conexión', account);
       await expect(account).toHaveValue(cop);
       await expect(account.locator(`option[value="${token}"]`)).toHaveText(/Conectada.*Solo lectura.*USD/);
@@ -10938,7 +10938,7 @@ test('Ali @advisor-c6: cuenta, presupuesto y audiencia pagada se preparan localm
       await schedule.locator('[name=targetCostMinor]').fill('12,75');
       const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
       await schedule.locator('[name=startAt]').fill(`${day(5)}T10:00`);
-      await schedule.locator('[name=endAt]').fill(`${day(12)}T16:30`);
+      await schedule.getByRole('combobox', { name: 'Duración de la campaña', exact: true }).selectOption('7');
       await arrive(via, saved.id, 'choose-audience-mode', 'definir yo o sin personalizar', heading('¿Cómo quieres definir la audiencia?'));
       await expect(button('Definir yo')).toHaveAttribute('aria-pressed', 'false');
       await button('Sin personalizar').click();
@@ -10977,11 +10977,11 @@ test('Ali @advisor-c6: cuenta, presupuesto y audiencia pagada se preparan localm
       expect(writes).toHaveLength(count + 1);
       await confirmDraft(path, button('Guardar borrador').first());
       expect(writes).toHaveLength(count + 2);
-      expect(writes.at(-1)).toMatchObject({ budgetMinor: 23050, targetCostMinor: 1275, connectionId: usd, caption: text });
+      expect(writes.at(-1)).toMatchObject({ budgetMinor: 23050, targetCostMinor: 1275, connectionId: usd, caption: text, durationDays: 7 });
       const detail = await getSocialCampaign(store, saved.id);
       expect(detail).toMatchObject({ state: 'draft', mode: 'paid', connectionId: usd, caption: text, marketCountries: ['CO'], audienceMode: 'manual',
         audience: { countries: ['CO'], regions: [], cities: [], interests: [], ageMin: 27, ageMax: 54, genders: [2] }, budgetMinor: 23050, targetCostMinor: 1275,
-        startAt: writes.at(-1).startAt, endAt: writes.at(-1).endAt, deliveries: [], operations: [], revisions: [] });
+        startAt: writes.at(-1).startAt, endAt: writes.at(-1).endAt, durationDays: 7, deliveries: [], operations: [], revisions: [] });
       await page.reload();
       await expect(heading(detail.name)).toBeVisible();
       await expect(account).toHaveValue(usd);
@@ -11751,6 +11751,7 @@ test('Ali @advisor-c6: adjunta, revisa y elige una pieza local sin publicar',asy
       await expect(target).toBeFocused();
     }
     await page.goto(studioHref);
+    await page.getByRole('button',{name:'Abrir Estudio visual',exact:true}).click();
     const upload=studio.getByRole('button',{name:'Adjuntar foto o video',exact:true});
     await arrive('upload-studio-attachment','subir foto al estudio',upload);
     await upload.click();
