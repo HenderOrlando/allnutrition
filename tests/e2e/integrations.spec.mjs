@@ -137,9 +137,7 @@ test('redes sociales: configuración dinámica, custodia, CAS y navegación sin 
     await navigate(page, 'Publicidad');
     await expect(page.getByRole('form', { name: 'Opciones de Meta', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Conectar con Facebook', exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Crear publicación o campaña', exact: true }).click();
-    await page.getByRole('button', { name: 'Definir primero, sin imagen aún', exact: true }).click();
-    await page.getByRole('button', { name: 'Publicación sin inversión', exact: true }).click();
+    await page.getByRole('button', { name: 'Publicar sin pagar', exact: true }).click();
     await page.getByRole('button', { name: 'Conectar cuenta en Redes sociales', exact: true }).click();
     await expect(page).toHaveURL(url => url.searchParams.get('section') === 'business' && url.searchParams.get('tab') === 'social');
     await openDisclosure(page, /^Opciones de Meta$/);
@@ -332,7 +330,7 @@ test('redes sociales: configuración dinámica y datos consultados por conexión
     await manage(second).click();
     await page.getByRole('button', { name: 'Preparar publicación o campaña', exact: true }).click();
     await expect(page).toHaveURL(url => url.searchParams.get('section') === 'advertising' && url.searchParams.get('tab') === 'campaigns' && url.searchParams.get('record') === 'new');
-    await expect(page.getByRole('button', { name: 'Definir primero, sin imagen aún', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '¿Qué quieres publicar?', exact: true })).toBeVisible();
     expect(writes.map(request => ({ path: new URL(request.url()).pathname, action: request.postDataJSON().action }))).toEqual([
       { path: `/api/admin/social/connections/${first.id}/actions`, action: 'disconnect' }
     ]);
