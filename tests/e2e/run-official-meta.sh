@@ -43,7 +43,7 @@ for profile in "${profiles[@]}"; do
     sleep 0.5
   done
   if [[ "$ready" != 1 ]]; then cat "$proof/$profile-server.log"; exit 1; fi
-  npm run test:e2e -- advertising.spec.mjs --project="$profile" --grep 'preparar y activar tres anuncios por API oficial sintética' || status=1
+  npm run test:e2e -- advertising.spec.mjs --project="$profile" --grep 'publicidad con hipótesis' || status=1
   cleanup
 done
 exit "$status"

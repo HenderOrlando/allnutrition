@@ -24,6 +24,11 @@ Para acreditar únicamente el par operativo antes de un corte, ejecute en el bas
 
 Después de un corte verificado y de aceptar el entorno, `systemctl start --no-block allnutrition-audit.service`, inspeccione `/var/lib/allnutrition-audit/last.json` y habilite `systemctl enable --now allnutrition-audit.timer`. Compruebe el próximo domingo a las 08:17 UTC. Ninguna de estas operaciones instala software ni cambia configuración en la VM de producción.
 
+Durante una auditoría completa, `journalctl -u allnutrition-audit.service -g '^audit-progress:'` muestra la última fase observada y los checkpoints sanitizados de la suite. `verification:returned:` indica que un comando de pruebas regresó, no que haya aprobado. La observación por intervalo puede saltarse fases breves. No se copian salida de comandos, informes de pruebas ni datos del invitado al diario. El límite y la evidencia exigida no cambian.
+Los eventos `playwright:<perfil>:<ejecución>:started` y `playwright:<perfil>:<ejecución>:exit-ok|exit-failed` indican el inicio y código de salida del proceso, no la aceptación de la suite. El número distingue invocaciones del mismo perfil, incluida la de aprobación orgánica de escritorio. El observador conserva estos marcadores hasta que se leen, sin modificar la fuente sellada del verificador.
+En escritorio, `playwright:desktop:<ejecución>:case:<archivo>:<línea>:<id-opaco>:<estado>` distingue casos que comparten línea, sin copiar títulos, errores ni trazas. El reporter JSON de aceptación se conserva.
+El evento `playwright:<perfil>:<ejecución>:summary` conserva código de salida, señal, error de proceso, estado del JSON, conteos (aprobados, inesperados, inestables, omitidos y errores del runner) y una categoría de stderr. Nunca registra el contenido de stderr ni el informe JSON.
+
 ## Registro público de hallazgos
 
 El recolector registra fallos de auditoría y el recuento de trabajos recientes fallidos en [Issues](https://github.com/HenderOrlando/allnutrition/issues), aunque la suite aislada pase. Un informe limpio o superado no escribe en GitHub. El cuerpo público contiene solamente categoría, etapa permitida cuando corresponda, commit desplegado abreviado (o «no verificado»), recuento y una acción de revisión. Los errores, claves de trabajos, identificadores internos y datos de usuarios quedan en los informes privados del bastión.

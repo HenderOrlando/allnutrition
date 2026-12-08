@@ -71,6 +71,56 @@ async function guestProof(uuid, mode) {
     const reply = virsh(['qemu-agent-command', '--timeout', '5', uuid, JSON.stringify({ execute, arguments: args })], { optional, timeout: 10_000 });
     return reply === null ? null : JSON.parse(reply);
   }
+  let lastProgress;
+  const loggedProfiles = new Set();
+  let caseOffset = 0, partialCase = '';
+  function logCases() {
+    const handle = agent('guest-file-open', { path: '/run/allnutrition-audit-cases', mode: 'r' }, true)?.return;
+    if (!Number.isSafeInteger(handle)) return;
+    try {
+      const position = agent('guest-file-seek', { handle, offset: caseOffset, whence: 0 }, true)?.return;
+      if (position?.position !== caseOffset) return;
+      for (let chunk = 0; chunk < 8; chunk++) {
+        const reply = agent('guest-file-read', { handle, count: 8192 }, true)?.return;
+        const bytes = Buffer.from(reply?.['buf-b64'] ?? '', 'base64');
+        if (!bytes.length) break;
+        caseOffset += bytes.length;
+        const lines = (partialCase + bytes.toString('utf8')).split('\n');
+        partialCase = lines.pop();
+        for (const line of lines) {
+          if (/^playwright:desktop:[1-9]\d{0,5}:case:[a-z0-9-]{1,96}\.spec\.mjs:[1-9]\d{0,6}:[a-f0-9]{16}:(?:started|passed|failed|timedOut|skipped|interrupted)$/.test(line))
+            console.error(`audit-progress:${line}`);
+        }
+        if (bytes.length < 8192) break;
+      }
+    } finally {
+      agent('guest-file-close', { handle }, true);
+    }
+  }
+  function observeProgress() {
+    logProgress();
+    logCases();
+  }
+  function logProgress() {
+    const handle = agent('guest-file-open', { path: '/run/allnutrition-audit-progress', mode: 'r' }, true)?.return;
+    if (!Number.isSafeInteger(handle)) return;
+    try {
+      const reply = agent('guest-file-read', { handle, count: 8192 }, true)?.return;
+      const [value, ...profiles] = Buffer.from(reply?.['buf-b64'] ?? '', 'base64').toString('utf8').trimEnd().split('\n');
+      for (const profile of profiles) {
+        const safeProfile = /^playwright:(desktop|mobile):[1-9]\d{0,5}:(started|exit-ok|exit-failed|summary:(?:\d{1,3}|none):(?:SIGTERM|SIGKILL|SIGABRT|SIGSEGV|SIGINT|other|none):(?:ETIMEDOUT|ENOBUFS|ENOENT|EACCES|EBADF|ENOMEM|EAGAIN|other|none):(?:valid|missing|invalid|oversized):(?:na|\d{1,6}(?:,\d{1,6}){4}):(?:no-tests|browser-unavailable|disk-full|module-not-found|syntax|other|none))$/;
+        if (!safeProfile.test(profile) || loggedProfiles.has(profile)) continue;
+        loggedProfiles.add(profile);
+        console.error(`audit-progress:${profile}`);
+      }
+      const safe = /^(?:isolation|media|images|sources|npm|chromium|builder|verification|evidence|verification:passed:(?:playwright:[a-z][a-z0-9:-]{0,95}|gate:[a-z-]{1,48}|full:(?:contracts|playwright))|verification:returned:tests\/[a-z0-9-]{1,96}(?:\.test)?\.mjs)$/;
+      if (value === lastProgress || !safe.test(value)) return;
+      lastProgress = value;
+      console.error(`audit-progress:${value}`);
+    } finally {
+      agent('guest-file-close', { handle }, true);
+    }
+  }
   const bootDeadline = Date.now() + 180_000;
   let ready = false;
   while (!ready && Date.now() < bootDeadline) {
@@ -82,8 +132,13 @@ async function guestProof(uuid, mode) {
   const pid = agent('guest-exec', { path: '/bin/bash', arg: ['-c', launch], 'capture-output': true })?.return?.pid;
   requireThat(Number.isSafeInteger(pid) && pid > 0, 'No se pudo iniciar el arnés de auditoría en el invitado.');
   const deadline = Date.now() + (mode === 'pair' ? 30 * 60_000 : 5 * 60 * 60_000);
+  let nextProgress = 0;
   while (Date.now() < deadline) {
     const status = agent('guest-exec-status', { pid })?.return;
+    if (mode === 'full' && (status?.exited || Date.now() >= nextProgress)) {
+      observeProgress();
+      nextProgress = Date.now() + 15_000;
+    }
     if (status?.exited) {
       const detail = Buffer.from(status['err-data'] || '', 'base64').toString('utf8').trim();
       const code = /^audit-guest:(?:isolation|media|images|sources|pair|npm|chromium|builder|verification|evidence):(?:exec-missing|exec-timeout|exec-error|command-failed|invalid-evidence|guard-rejected|pair-timeout|pair-compose|pair-docker|pair-identity|pair-sandbox|pair-service|pair-cleanup|pair-rejected|(?:bundle|db|image)-load(?:-space|-archive|-unpack)?|image-inspect|image-identity)$/;

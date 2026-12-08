@@ -75,6 +75,15 @@ function expectUnpublished(detail) {
   expect(detail.operations).toEqual([]);
 }
 
+async function officialMetaFixture(page, method = 'GET', params = {}) {
+  const response = await page.request.fetch(`/__test_official_meta?${new URLSearchParams(params)}`,{
+    method,headers:{'x-fixture-key':process.env.OFFICIAL_META_E2E_KEY}});
+  expect(response.ok(),await response.text()).toBe(true);
+  const state = await response.json();
+  expect(state.turn?.errorCode ?? null).toBeNull();
+  return state;
+}
+
 function observeWrites(page) {
   const writes = [];
   const watch = request => {
@@ -175,6 +184,7 @@ test('publicidad con hipótesis: usar archivo propio, guardar el contraste y sim
   const media = await f.post(`${ROOT}/assets`,{name:filename,contentType:'image/png',expectedBytes:bytes.length});
   const upload = await page.request.put(`${ROOT}/assets/${media.id}/content`,{headers:{...f.headers,'content-type':'image/png','x-asset-version':String(media.version),'x-request-id':randomUUID()},data:bytes});
   expect(upload.status(),await upload.text()).toBe(202);
+  if (process.env.OFFICIAL_META_E2E_KEY) await officialMetaFixture(page,'POST');
   await expect.poll(async()=> (await f.asset(media.id)).state,{timeout:120000}).toBe('ready');
   const env = testDatabaseEnv();
   if (!['localhost','127.0.0.1','db'].includes(new URL(env.DATABASE_URL).hostname)) throw new Error('Usa únicamente PostgreSQL local descartable.');
@@ -237,18 +247,83 @@ test('publicidad con hipótesis: usar archivo propio, guardar el contraste y sim
   } finally { traffic.stop(); }
 });
 
+if (process.env.OFFICIAL_META_E2E_KEY) test('publicidad con hipótesis: consentir 21 imágenes y elegir anuncios sin publicar', async ({page}, info) => {
+  test.setTimeout(90000);
+  const f = await advertisingFixture(page,info);
+  const control = action => action ? officialMetaFixture(page,'POST',{action}) : officialMetaFixture(page);
+  await control('configure-images');
+  const draft = await f.post(`${ROOT}/campaigns`,{name:`${f.marker} lote completo`,mode:'paid'});
+  const url = `/admin?section=advertising&tab=campaigns&record=${draft.id}`;
+  const path = `${ROOT}/campaigns/${draft.id}`, endpoint = `${path}/options`;
+  await page.goto(url);
+  const steps = page.getByRole('navigation',{name:'Pasos de preparación'});
+  await steps.getByRole('button',{name:'2. Qué quieres probar',exact:true}).click();
+  const panel = page.getByRole('region',{name:'Opciones creativas'});
+  await panel.getByLabel('Cambio a probar').selectOption('image');
+  await panel.getByLabel('¿Cuántas opciones quieres ver?').selectOption('21');
+  await panel.getByRole('button',{name:'Revisar opciones y costo',exact:true}).click();
+  const askImages = panel.getByRole('button',{name:'Pedir 21 imágenes',exact:true});
+  await expect(askImages).toBeDisabled();
+  expect(await f.get(`${endpoint}?latest=1`)).toBeNull();
+  expect(await control()).toMatchObject({imagePosts:0,blockedOpenAIRequests:0});
+  await panel.getByRole('checkbox',{name:/Autorizo el posible cargo/}).check();
+  const pending = page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===endpoint);
+  await askImages.click();
+  const response = await pending;
+  expect(response.ok(),await response.text()).toBe(true);
+  const queued = await response.json();
+  expect(queued).toMatchObject({count:21,generated:0});
+  const replay = await page.request.post(endpoint,{headers:f.headers,data:response.request().postDataJSON()});
+  expect(replay.ok(),await replay.text()).toBe(true);
+  expect((await replay.json()).id).toBe(queued.id);
+  expect(await control()).toMatchObject({imagePosts:0,blockedOpenAIRequests:0});
+  await page.reload();
+  await steps.getByRole('button',{name:'2. Qué quieres probar',exact:true}).click();
+  await expect(panel.getByText(/^0 de 21 imágenes/)).toBeVisible();
+  const finished = await control('generate-images');
+  expect(finished).toMatchObject({imagePosts:21,distinctImagePrompts:21,blockedOpenAIRequests:0,writes:[]});
+  await expect(panel.getByText(/^21 de 21 imágenes/)).toBeVisible({timeout:15000});
+  const batch = await f.get(`${endpoint}?latest=1`);
+  expect(batch.id).toBe(queued.id);
+  expect(new Set(batch.options.map(option=>option.image.sha256)).size).toBe(21);
+  expect((await f.campaign(draft.id)).version).toBe(draft.version);
+  await steps.getByRole('button',{name:'3. Elegir anuncios',exact:true}).click();
+  await expect(panel.getByRole('checkbox',{name:/^Elegir /})).toHaveCount(3);
+  await panel.getByRole('button',{name:'Ver todas las opciones',exact:true}).click();
+  const choices = panel.getByRole('checkbox',{name:/^Elegir /});
+  await expect(choices).toHaveCount(21);
+  const chosen = [batch.options[0],batch.options[10],batch.options[20]];
+  for (const {title} of chosen) await panel.getByRole('checkbox',{name:`Elegir ${title}`,exact:true}).check();
+  for (const {title,image} of batch.options) {
+    const preview = panel.getByRole('img',{name:`Imagen para ${title}`,exact:true});
+    await expect(preview).toHaveAttribute('src',image.previewUrl);
+    await preview.scrollIntoViewIfNeeded();
+    await expect.poll(()=>preview.evaluate(img=>img.complete && img.naturalWidth>0)).toBe(true);
+  }
+  await captureAdvertisingSurface(page,info,'publicidad-hipotesis-lote-21');
+  await panel.getByRole('button',{name:'Mostrar recomendadas',exact:true}).click();
+  await expect(choices).toHaveCount(5);
+  await expect(panel.getByRole('checkbox',{name:`Elegir ${batch.options[3].title}`,exact:true})).toHaveCount(0);
+  for (const {title} of chosen) await expect(panel.getByRole('checkbox',{name:`Elegir ${title}`,exact:true})).toBeChecked();
+  const saving = page.waitForResponse(r=>r.request().method()==='PATCH' && new URL(r.url()).pathname===path);
+  await panel.getByRole('button',{name:'Guardar selección',exact:true}).click();
+  const saved = await saving;
+  expect(saved.ok(),await saved.text()).toBe(true);
+  await page.reload();
+  await steps.getByRole('button',{name:'3. Elegir anuncios',exact:true}).click();
+  for (const {title} of chosen) await expect(panel.getByRole('checkbox',{name:`Elegir ${title}`,exact:true})).toBeChecked();
+  const detail = await f.campaign(draft.id);
+  expect(detail.experiment.ads.map(ad=>ad.generatedOptionId)).toEqual(chosen.map(option=>option.optionId));
+  expect(detail).toMatchObject({state:'draft',revisions:[],deliveries:[],operations:[]});
+  expect((await f.get(`${endpoint}?latest=1`)).generated).toBe(21);
+  expect(await control('generate-images')).toMatchObject({imagePosts:21,blockedOpenAIRequests:0,writes:[]});
+});
+
 if (process.env.OFFICIAL_META_E2E_KEY) test('publicidad con hipótesis: preparar y activar tres anuncios por API oficial sintética', async ({page}, info) => {
-  const fixtureKey = process.env.OFFICIAL_META_E2E_KEY;
   test.setTimeout(90000);
   page.setDefaultTimeout(8000);
   const f = await advertisingFixture(page,info);
-  const fixture = async (method = 'GET', now) => {
-    const response = await page.request.fetch(`/__test_official_meta${now ? `?now=${encodeURIComponent(now)}` : ''}`,{method,headers:{'x-fixture-key':fixtureKey}});
-    expect(response.ok(),await response.text()).toBe(true);
-    const state = await response.json();
-    expect(state.turn?.errorCode ?? null).toBeNull();
-    return state;
-  };
+  const fixture = (method, now) => officialMetaFixture(page,method,now ? {now} : {});
   const {connectionId} = await fixture();
   const png = await sharp({create:{width:480,height:480,channels:3,background:'#315f42'}}).png().toBuffer();
   const media = await f.post(`${ROOT}/assets`,{name:`${f.marker} propia`,contentType:'image/png',expectedBytes:png.length});

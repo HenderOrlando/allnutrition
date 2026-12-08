@@ -1,12 +1,17 @@
 // Test-only transport at the network boundary of the compiled Next server.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { mock } from 'node:test';
 import next from 'next';
+import sharp from 'sharp';
+import { getAssistantSettings, saveAssistantSettings } from '../../lib/assistant/settings.mjs';
 import { openStore } from '../../lib/db/index.mjs';
 import { insertRow } from '../../lib/business/commands.mjs';
 import { processSocialTurn } from '../../lib/business/social-jobs.mjs';
+import { processSocialGenerationTurn } from '../../lib/business/social-generation.mjs';
+import { processSocialAssetTurn } from '../../lib/business/social-media.mjs';
 import { saveCredentials } from '../../lib/social/credentials.mjs';
 import { configureSocialTestRuntime } from '../social-runtime-fixture.mjs';
 import { createMetaPublishingProvider } from '../social-meta-provider.mjs';
@@ -30,10 +35,22 @@ const wallNow = Date.now.bind(Date);
 let virtualClock = false;
 const metaHosts = new Set(['graph.facebook.com','graph-video.facebook.com','rupload.facebook.com']);
 const localFetch = globalThis.fetch;
+const imagePrompts = new Set();
+let imagePosts = 0, blockedOpenAIRequests = 0;
+async function imageTransport(url, { method, body }) {
+  assert.match(String(url), /^https:\/\/api\.openai\.com\/v1\/images\/(generations|edits)$/);
+  assert.equal(method, 'POST');
+  const prompt = body instanceof FormData ? body.get('prompt') : JSON.parse(body).prompt;
+  assert.equal(typeof prompt,'string');
+  imagePrompts.add(prompt);
+  const png = await sharp({create:{width:400,height:500,channels:3,background:{r:10*++imagePosts%256,g:60,b:110}}}).png().toBuffer();
+  return Response.json({data:[{b64_json:png.toString('base64')}]});
+}
 globalThis.fetch = (input, options) => {
   const url = new URL(input instanceof Request ? input.url : input);
   if (metaHosts.has(url.hostname)) return provider.fetchImpl(url, options);
   if (['localhost','127.0.0.1'].includes(url.hostname)) return localFetch(input, options);
+  if (url.hostname === 'api.openai.com') blockedOpenAIRequests++;
   throw new Error('Outbound HTTP disabled in official Meta acceptance fixture');
 };
 const store = await openStore();
@@ -53,7 +70,8 @@ const handle = app.getRequestHandler();
 const snapshot = () => ({ connectionId, activationCount:provider.state.activationCount,
   objects:[...provider.objects.values()].filter(obj=>['campaign','adset','ad'].includes(obj.type)).map(obj=>({ id:obj.id,type:obj.type,status:obj.status,campaignId:obj.campaign_id,groupId:obj.adset_id,budgetUnits:obj.lifetime_budget })),
   writes:provider.requests.filter(req=>req.method==='POST').map(req=>({path:req.path,status:req.body.status})),
-  insights:provider.requests.filter(req=>req.method==='GET'&&req.path.endsWith('/insights')).map(req=>req.path) });
+  insights:provider.requests.filter(req=>req.method==='GET'&&req.path.endsWith('/insights')).map(req=>req.path),
+  imagePosts, distinctImagePrompts:imagePrompts.size, blockedOpenAIRequests });
 let processing = false;
 const server = createServer({ key:readFileSync(process.env.OFFICIAL_META_E2E_TLS_KEY), cert:readFileSync(process.env.OFFICIAL_META_E2E_TLS_CERT) }, async (req,res) => {
   try {
@@ -71,7 +89,37 @@ const server = createServer({ key:readFileSync(process.env.OFFICIAL_META_E2E_TLS
         virtualClock = true;
       }
       processing = true;
-      try { turn = await processSocialTurn(store,{now,maxOperations:25,transport:{fetchImpl:provider.fetchImpl}}); }
+      try {
+        const action = path.searchParams.get('action');
+        if (action === 'configure-images') {
+          const admin = await store.db.get(`SELECT u.id,s.token_hash,s.csrf FROM ${store.t('users')} u JOIN ${store.t('sessions')} s ON s.user_id=u.id WHERE u.email=? AND u.active=1 AND s.expires>? ORDER BY s.expires DESC LIMIT 1`, [process.env.ADMIN_EMAIL, Date.now()]);
+          assert(admin);
+          await saveAssistantSettings(store,{ version:(await getAssistantSettings(store)).version, requestId:randomUUID(), enabled:true,
+            provider:'openai',baseUrl:'',model:'gpt-chat-synthetic-unchanged',allowPrivateNetwork:false,apiKey:'synthetic-e2e-never-sent' },
+          {user:{id:admin.id},csrf:admin.csrf,sessionTokenHash:admin.token_hash},{verify:async()=>({ok:true})});
+          imagePosts = 0;
+          blockedOpenAIRequests = 0;
+          imagePrompts.clear();
+        } else if (action === 'generate-images') {
+          // A retry can still find jobs from the previous configuration. They
+          // are rejected before the provider call and have no asset to process.
+          for (let i=0;i<42;i++) {
+            const before = imagePosts;
+            const generated = await processSocialGenerationTurn(store,{transport:imageTransport});
+            if (!generated.processed) break;
+            if (imagePosts === before) continue;
+            const asset = await processSocialAssetTurn(store);
+            if (!asset.processed) {
+              const jobs = await store.db.all(`SELECT state, COUNT(*) AS count FROM ${store.t('social_generation_jobs')} GROUP BY state`);
+              assert.fail(`No se almacenó la imagen sintética (${imagePosts} envíos): ${JSON.stringify(jobs)}`);
+            }
+            assert.equal(asset.errorCode ?? null,null);
+          }
+        } else {
+          assert.equal(action,null);
+          turn = await processSocialTurn(store,{now,maxOperations:25,transport:{fetchImpl:provider.fetchImpl}});
+        }
+      }
       finally { processing = false; }
     }
     res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({...snapshot(),turn}));
