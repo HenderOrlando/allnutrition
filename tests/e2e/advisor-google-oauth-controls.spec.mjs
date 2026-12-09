@@ -101,11 +101,13 @@ else test('Ali @advisor-c6: entrega OAuth de Google y retirada de la conexión l
       expect(before.provider).toBe('openai-compatible');
       await expect(provider).toHaveValue(before.provider);
       await provider.selectOption('gemini');
-      await expect(provider).toHaveValue('gemini');
+      // selectOption updates the native value before React commits the dependent fields.
+      await expect(authentication.getByRole('option',{name:'Cuenta de Google',exact:true})).toBeEnabled();
       await authentication.selectOption('oauth');
-      await expect(authentication).toHaveValue('oauth');
+      const cloudProject=page.getByRole('textbox',{name:'Proyecto de Google Cloud',exact:true});
+      await expect(cloudProject).toBeEditable();
       await page.getByRole('textbox',{name:'Modelo',exact:true}).fill(model);
-      await page.getByRole('textbox',{name:'Proyecto de Google Cloud',exact:true}).fill(project);
+      await cloudProject.fill(project);
       await expect(page.getByText('La aplicación OAuth de Google está configurada en el servidor.',{exact:true})).toBeVisible();
       if(via==='chat'){
         await showChat();
@@ -114,7 +116,7 @@ else test('Ali @advisor-c6: entrega OAuth de Google y retirada de la conexión l
       }
       const connect=button(page,'Conectar cuenta de Google');
       await arrive(via,'connect','conectar cuenta de google',connect);
-      await expect(page.getByRole('textbox',{name:'Proyecto de Google Cloud',exact:true})).toHaveValue(project);
+      await expect(cloudProject).toHaveValue(project);
       await consent(connect,false);
       expect(writes).toHaveLength(initialWrites);
       expect(await getAssistantSettings(store)).toEqual(before);

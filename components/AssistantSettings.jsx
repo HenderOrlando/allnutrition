@@ -25,24 +25,39 @@ export default function AssistantSettings({ api, assistantBusy = false, onIntera
   const [oauthConfigured, setOAuthConfigured] = useState(null), [notice, setNotice] = useState('');
   const [operation, setOperation] = useState('');
   const baseline = useRef(null);
+  const activeLoad = useRef(null);
   const acceptSettings = useCallback(current => {
     const nextForm = formFrom(current);
     baseline.current = JSON.stringify({ form: nextForm, apiKey: '', clearApiKey: false });
     setSettings(current); setForm(nextForm); setApiKey(''); setClearApiKey(false);
   }, []);
   const load = useCallback(async () => {
+    activeLoad.current?.abort();
+    const controller = new AbortController();
+    activeLoad.current = controller;
+    const { signal } = controller;
     setLoading(true); setError(''); setNotice(''); setOAuthConfigured(null);
     try {
       const [current, oauth] = await Promise.all([
-        api('/api/admin/assistant/settings'),
-        api('/api/admin/assistant/oauth').catch(() => null),
+        api('/api/admin/assistant/settings', { signal }),
+        api('/api/admin/assistant/oauth', { signal }).catch(() => null),
       ]);
+      if (signal.aborted) return;
       acceptSettings(validateAssistantSettings(current));
       setOAuthConfigured(typeof oauth?.configured === 'boolean' ? oauth.configured : null);
-    } catch (cause) { setError(cause.message || 'No se pudo cargar la configuración de Ali.'); }
-    finally { setLoading(false); }
+    } catch (cause) {
+      if (!signal.aborted) setError(cause.message || 'No se pudo cargar la configuración de Ali.');
+    } finally {
+      if (!signal.aborted) {
+        activeLoad.current = null;
+        setLoading(false);
+      }
+    }
   }, [api, acceptSettings]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => activeLoad.current?.abort();
+  }, [load]);
   const dirty = Boolean(form && baseline.current !== JSON.stringify({ form, apiKey, clearApiKey }));
   useEffect(() => { onInteractionStateChange({ busy:saving, dirty }); }, [onInteractionStateChange,saving,dirty]);
   useEffect(() => () => onInteractionStateChange({ busy:false, dirty:false }), [onInteractionStateChange]);
