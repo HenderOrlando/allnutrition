@@ -12,6 +12,9 @@ import { adminTasks as navigationTasks } from '../../components/admin-tasks.mjs'
 test('privacidad: sin login no se ven panel, pedidos ni catálogo no aprobado',{tag:['@auth','@storefront','@orders','@media','@business','@cash','@imports']},async({page,request},info)=>{
  expect((await page.goto('/')).status()).toBe(200);await expect(page.locator('article.product-card')).toHaveCount(0);
  await page.screenshot({path:info.outputPath('preparation.png'),fullPage:true});
+ await page.getByRole('link',{name:'Política de privacidad',exact:true}).click();
+ await expect(page).toHaveURL(/\/privacy$/);
+ await expect(page.getByRole('heading',{name:'Política de privacidad',level:1})).toBeVisible();
  expect((await request.get('/api/admin/orders')).status()).toBe(401);
  expect((await request.get('/api/admin/settings')).status()).toBe(401);
  expect((await request.get('/api/admin/upload')).status()).toBe(401);
@@ -25,11 +28,16 @@ test('privacidad: sin login no se ven panel, pedidos ni catálogo no aprobado',{
 });
 
 test('panel permite vista previa y conserva WhatsApp principal',{tag:'@storefront'},async({page},info)=>{
+ if(info.project.name==='mobile')await page.setViewportSize({width:320,height:740});
  await login(page);
  await expect(page.getByRole('navigation',{name:'Administración',exact:true}).and(page.locator(':visible'))).toBeVisible();
  await page.screenshot({path:info.outputPath('panel.png'),fullPage:true});
- await page.goto('/?preview=1');
- const product=page.locator('article.product-card').first();
+ const preview=page.getByRole('link',{name:'Ver mi página (abre en otra pestaña)',exact:true});
+ await expect(preview).toBeInViewport({ratio:1});
+ const [storefront]=await Promise.all([page.waitForEvent('popup'),preview.click()]);
+ await expect(storefront).toHaveURL(/\/\?preview=1$/);
+ await expect(storefront.getByRole('contentinfo').getByRole('link',{name:'Política de privacidad',exact:true})).toHaveAttribute('href','/privacy');
+ const product=storefront.locator('article.product-card').first();
  await expect(product).toBeVisible();
  const title=(await product.getByRole('heading',{level:3}).textContent()).trim();
  const link=product.locator('a[href^="https://wa.me/"]');
@@ -39,7 +47,7 @@ test('panel permite vista previa y conserva WhatsApp principal',{tag:'@storefron
  expect(destination.hostname).toBe('wa.me');
  expect(destination.pathname).toBe('/573043440035');
  expect(destination.searchParams.get('text')).toContain(title);
- await page.screenshot({path:info.outputPath('catalog-preview.png'),fullPage:true});
+ await storefront.screenshot({path:info.outputPath('catalog-preview.png'),fullPage:true});
 });
 
 test('crea y edita un producto: búsqueda, precio, existencias y publicación',{tag:'@catalog'},async({page},info)=>{
@@ -109,7 +117,12 @@ test('sube una imagen local optimizada y la muestra en la vitrina pública',{tag
 
 test('pedido manual: acuerdo, guía, despacho y conservación del historial',{tag:['@orders','@shipping','@business','@cash']},async({page},info)=>{
  test.setTimeout(90000);
- await login(page);await navigate(page,'Pedidos');
+ await login(page);await page.goto('/admin?section=orders');
+ const orderResults=page.getByRole('region',{name:'Resultados de pedidos',exact:true});
+ await expect(page.getByRole('heading',{name:'Pedidos',level:1,exact:true})).toBeVisible();
+ await orderResults.getByRole('textbox',{name:'Buscar pedidos',exact:true}).fill('sin-pedidos-e2e-837105');
+ await expect(orderResults.getByRole('heading',{name:'No hay coincidencias',level:2,exact:true})).toBeVisible();
+ await orderResults.getByRole('button',{name:'Limpiar filtros'}).click();
  await openDisclosure(page,/^Filtros de pedidos/);
  const shortcuts=page.getByRole('group',{name:'Atajos de pedidos'});
  for(const label of ['Con novedad','Pendiente de liquidar','Faltan datos','Faltan costos','Pago histórico por conciliar']){
@@ -658,7 +671,7 @@ test('importación conserva archivo y resolver: Cancelar y Esc confirman el mism
 
 test('vitrina móvil: destinos nativos, búsqueda de combos y continuidad de pedido y tema',{tag:['@storefront','@catalog','@orders']},async({page},info)=>{
  test.setTimeout(120000);
- await login(page);await navigate(page,'Datos y publicación');
+ await login(page);await page.goto('/admin?section=settings');
  const original=await (await page.request.get('/api/admin/settings')).json();
  const checkbox=page.getByLabel('Publicar la vitrina (contenido revisado y aprobado)',{exact:true});
  await expect(page.getByText(original.launchApproved?'Estado guardado: vitrina publicada':'Estado guardado: modo preparación',{exact:true})).toBeVisible();
@@ -701,6 +714,7 @@ test('vitrina móvil: destinos nativos, búsqueda de combos y continuidad de ped
   const search=page.getByRole('searchbox',{name:'Buscar productos y combos'});
   await search.fill(marker);await expect(page.locator('.catalog-count[aria-live="polite"]')).toHaveText('0 productos · 1 combo');
   await expect(page.locator('article.product-card')).toHaveCount(0);await expect(page.locator('article.combo-card')).toHaveCount(1);
+  await expect(page.locator('article.combo-card').getByRole('link',{name:marker,exact:true})).toHaveAttribute('href',`/combos/${combo.slug}`);
   await page.getByRole('link',{name:'Ver 1 combo',exact:true}).click();await expect(page).toHaveURL(/#combos$/);
   await search.fill('sin-coincidencia-982177');
   await expect(page.locator('.catalog-count[aria-live="polite"]')).toHaveText('0 productos · 0 combos');

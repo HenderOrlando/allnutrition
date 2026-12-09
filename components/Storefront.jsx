@@ -297,7 +297,7 @@ export default function Storefront({ data, selected = null, initialCatalog = nul
       {combos.length > 0 && <section className="section combos-section" id="combos"><div className="wrap">
         <p className="eyebrow">TU SELECCIÓN, EN EQUIPO</p><h2>Combos para tu rutina<span>.</span></h2>
         <div className="combos-grid">{visibleCombos.map(combo => <article className="combo-card" key={combo.id}>
-          <a className="combo-photo" href={`/combos/${combo.slug}`}>{combo.image ? <ImageByUrl src={combo.image} alt={combo.title} loading="lazy"/> : <Icon name="box" size={80}/>}</a>
+          <a className="combo-photo" href={`/combos/${combo.slug}`} aria-label={combo.title}>{combo.image ? <ImageByUrl src={combo.image} loading="lazy"/> : <Icon name="box" size={80}/>}</a>
           <div className="combo-content"><h3>{combo.title}</h3><p>{combo.description}</p><strong>{money(combo.price)} <small>COP</small></strong><div className="combo-actions"><PurchaseAction record={combo} settings={s} cart={cart} kind="combos" className="button primary"/><a className="text-link" href={`/combos/${combo.slug}`}>Ver qué incluye <Icon name="arrow" size={17}/></a></div></div>
         </article>)}</div>
         {visibleCombos.length === 0 && <div className="empty-card"><h3>No hay combos que coincidan.</h3><p>Prueba con otra búsqueda o catálogo en los filtros de productos y combos.</p></div>}
@@ -331,7 +331,7 @@ export default function Storefront({ data, selected = null, initialCatalog = nul
       <div className="footer-brand"><strong>{s.brandName}</strong><p>{s.tagline}</p></div>
       <div id="contacto"><span className="eyebrow">CONTACTO</span><a href={wa()} target="_blank" rel="noopener noreferrer">WhatsApp · +{s.whatsapp}</a>{s.email && <a href={`mailto:${s.email}`}>{s.email}</a>}{s.hours && <span>{s.hours}</span>}</div>
       {social.length > 0 && <div><span className="eyebrow">SÍGUENOS</span>{social.map(item => <a key={item.label} href={item.href} target="_blank" rel="noopener noreferrer">{item.label} <Icon name="external" size={13}/></a>)}</div>}
-      <div className="footer-bottom"><span>{s.brandName}</span><span>Tu elección en la vitrina. Tu atención en WhatsApp.</span></div>
+      <div className="footer-bottom"><span>{s.brandName}</span><a href="/privacy">Política de privacidad</a><span>Tu elección en la vitrina. Tu atención en WhatsApp.</span></div>
     </footer>
     <a className="floating-whatsapp" aria-label="Consultar por WhatsApp" href={wa()} target="_blank" rel="noopener noreferrer"><Icon name="chat" size={24}/></a>
     {cart.notice && <div className="cart-status" role="status"><Icon name="check" size={18}/><span>{cart.notice}</span><button type="button" onClick={openCart}>Ver mi pedido <Icon name="arrow" size={15}/></button></div>}
